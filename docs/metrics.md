@@ -99,8 +99,8 @@ For Prometheus an empty label is the same as no label. Two queries with the same
 | Stat | What it is |
 |---|---|
 | `Average`, `Minimum`, `Maximum` | Of the values in the period |
-| `Sum` | Total of the period. ⚠️ Read [the note about `Sum`](prometheus.md#-sum-and-samplecount) |
-| `SampleCount` | Number of values. ⚠️ The same note applies |
+| `Sum` | Total of the period. Read [how to use it](prometheus.md#-sum-and-samplecount) |
+| `SampleCount` | Number of values. The same applies |
 | `p50`, `p95`, `p99.9` | Percentiles |
 | `tm90`, `TM(2%:98%)` | Trimmed means, without the extreme values |
 

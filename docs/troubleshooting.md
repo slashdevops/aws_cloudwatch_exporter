@@ -78,8 +78,9 @@ The log has `the metric has no values` with the `id`. Check, in this order:
 
 | What you see | Why |
 |---|---|
-| 👻 The graph is empty or has gaps | The values are too old for Prometheus. Use [`honor_timestamps: false`](prometheus.md#-why-honor_timestamps-false) |
-| 📉 A `Sum` much lower than in AWS | The period has not finished. See [`Sum` and `SampleCount`](prometheus.md#-sum-and-samplecount) |
+| 👻 The graph is empty or has gaps | `scrape_interval` is longer than the 5 minutes Prometheus looks back, or you have a version before 0.1.2 |
+| 📉 A `Sum` much lower than in AWS | A version before 0.1.2. [Update it](prometheus.md#-which-value-you-get) |
+| 🕐 The graph is some minutes behind AWS | It is normal: the exporter waits until [the period finishes](prometheus.md#-which-value-you-get) |
 | ⏱️ `context deadline exceeded` in the targets page | `scrape_timeout` is too short. Its default is 10s |
 | 🔀 The values are not the ones of the AWS console | Compare the same statistic **and** the same period |
 

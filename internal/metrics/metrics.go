@@ -66,15 +66,16 @@ func NewQueries(queries []config.MetricDataQuery) (*Queries, error) {
 	return &Queries{queries: queries, descs: descs}, errors.Join(errs...)
 }
 
-// GetMetricDataInput returns the request for the data of every query between
-// start and end. The period applies to the queries without their own.
+// GetMetricDataInput returns the request for the data of every query until now,
+// see TimeRange. The period applies to the queries without their own.
 // https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
 // https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html
-func (q *Queries) GetMetricDataInput(start, end time.Time, period time.Duration) *cloudwatch.GetMetricDataInput {
+func (q *Queries) GetMetricDataInput(now time.Time, period, window time.Duration) *cloudwatch.GetMetricDataInput {
 	queries := make([]types.MetricDataQuery, 0, len(q.queries))
 	for _, query := range q.queries {
 		queries = append(queries, newMetricDataQuery(query, period))
 	}
+	start, end := TimeRange(now, window, queries)
 
 	return &cloudwatch.GetMetricDataInput{
 		StartTime:         aws.Time(start),
@@ -157,22 +158,51 @@ func newDesc(q config.MetricDataQuery, labels prometheus.Labels) *prometheus.Des
 	return prometheus.NewDesc(name, help, nil, labels)
 }
 
-// TimeRange returns the start and the end, both multiples of the period, of the
-// window of time to request.
-//
-//	window     period        now
-//	  ↓        ↓→  ←↓         ↓
-//
-// [(start)............................(end)] → time
-//
-// The start is the period of now minus the window, and the end is in the future:
+// TimeRange returns the start and the end of the request. For the period of each
+// query it covers the window, and at least two finished periods: the data of the
+// last one may not have arrived yet.
 //
 //	now   2020-05-10T11:06:25Z with a period of 5m and a window of 10m
 //	start 2020-05-10T10:55:00Z
-//	end   2020-05-10T11:15:00Z
+//	end   2020-05-10T11:05:00Z
+//
+// With several periods, the end can be in the middle of the longest ones. See
+// Newest.
 //
 // https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_MetricStat.html
-func TimeRange(now time.Time, period, window time.Duration) (start, end time.Time) {
-	current := now.Truncate(period)
-	return current.Add(-window), current.Add(2 * period)
+func TimeRange(now time.Time, window time.Duration, queries []types.MetricDataQuery) (start, end time.Time) {
+	for _, q := range queries {
+		period := Period(q)
+		current := now.Truncate(period) // the period in progress
+		periods := max(2, (window+period-1)/period)
+
+		if first := current.Add(-periods * period); start.IsZero() || first.Before(start) {
+			start = first
+		}
+		if current.After(end) {
+			end = current
+		}
+	}
+
+	return start, end
+}
+
+// Period returns the period of a query of a GetMetricData request.
+func Period(q types.MetricDataQuery) time.Duration {
+	return time.Duration(aws.ToInt32(q.MetricStat.Period)) * time.Second
+}
+
+// Newest returns the value of the last period finished before now, or false when
+// there is none. The value of a period in progress is not final: a Sum starts
+// near zero in each period.
+//
+// The values of result are the newest first, as GetMetricDataInput asks for.
+func Newest(result types.MetricDataResult, period time.Duration, now time.Time) (float64, bool) {
+	for i, start := range result.Timestamps {
+		if i < len(result.Values) && !start.Add(period).After(now) {
+			return result.Values[i], true
+		}
+	}
+
+	return 0, false
 }

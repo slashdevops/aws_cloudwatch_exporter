@@ -64,7 +64,7 @@ The file is optional. Without it there is a warning in the log, and the values c
 |---|---|---|---|---|
 | `metricsFiles` | `--metricsFiles` | `APPLICATION_METRICSFILES` | `metrics.yaml` | The [metrics files](metrics.md). Separate them with commas in the variable |
 | `metricStatPeriod` | | `APPLICATION_METRICSTATPERIOD` | `5m` | Period of the metrics without their own `Period` |
-| `metricTimeWindow` | | `APPLICATION_METRICTIMEWINDOW` | `10m` | How far back to look for values, see [The time window](architecture.md#-the-time-window) |
+| `metricTimeWindow` | | `APPLICATION_METRICTIMEWINDOW` | `10m` | How far back to look for values, at least two periods. See [The time window](architecture.md#-the-time-window) |
 
 `server start` has no flags for the last two. The command `metrics get` does.
 

@@ -44,11 +44,12 @@ func (m mockGetMetricDataAPI) GetMetricData(ctx context.Context, params *cloudwa
 
 var now = time.Date(2020, 5, 10, 11, 6, 25, 0, time.UTC)
 
-// answer is a CloudWatch with one value for the metric m1.
+// answer is a CloudWatch with one value for the metric m1, of the last finished
+// period.
 var answer = mockGetMetricDataAPI(func(context.Context, *cloudwatch.GetMetricDataInput, ...func(*cloudwatch.Options)) (*cloudwatch.GetMetricDataOutput, error) {
 	return &cloudwatch.GetMetricDataOutput{MetricDataResults: []types.MetricDataResult{{
 		Id: aws.String("m1"), Label: aws.String("cpu"), StatusCode: types.StatusCodeComplete,
-		Timestamps: []time.Time{now}, Values: []float64{42.5},
+		Timestamps: []time.Time{time.Date(2020, 5, 10, 11, 0, 0, 0, time.UTC)}, Values: []float64{42.5},
 	}}}, nil
 })
 
@@ -127,7 +128,7 @@ metricdataresults:
   messages: []
   statuscode: Complete
   timestamps:
-  - 2020-05-10T11:06:25Z
+  - 2020-05-10T11:00:00Z
   values:
   - 42.5
 
@@ -146,7 +147,7 @@ metricdataresults:
    "Messages": null,
    "StatusCode": "Complete",
    "Timestamps": [
-    "2020-05-10T11:06:25Z"
+    "2020-05-10T11:00:00Z"
    ],
    "Values": [
     42.5

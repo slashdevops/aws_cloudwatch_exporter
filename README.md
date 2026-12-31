@@ -60,7 +60,7 @@ curl -s http://localhost:9690/metrics | grep '^aws_ec_2'
 ```
 
 ```text
-aws_ec_2_cpu_utilization_average{AutoScalingGroupName="my-asg"} 10.9 1798726140000
+aws_ec_2_cpu_utilization_average{AutoScalingGroupName="my-asg"} 10.9
 ```
 
 👉 The [Getting started](docs/getting-started.md) tutorial continues from here, up to a graph in Prometheus.
@@ -73,7 +73,7 @@ flowchart LR
     F["📝 metrics.yaml"] -.->|"what to request"| E
     E -->|"GetMetricData<br/>(up to 500 metrics)"| C["☁️ Amazon CloudWatch"]
     C -->|"values"| E
-    E -->|"newest value of each metric"| P
+    E -->|"last finished value<br/>of each metric"| P
 
     classDef prom fill:#fff3e0,stroke:#fb8c00,color:#e65100
     classDef exp fill:#e8f5e9,stroke:#43a047,color:#1b5e20

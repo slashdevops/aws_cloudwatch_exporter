@@ -43,7 +43,7 @@ func (m mockGetMetricDataAPI) GetMetricData(ctx context.Context, params *cloudwa
 
 func TestCollect(t *testing.T) {
 	now := time.Date(2020, 5, 10, 11, 6, 25, 0, time.UTC)
-	newest, oldest := now.Add(-time.Minute), now.Add(-6*time.Minute)
+	newest, oldest := now.Add(-6*time.Minute), now.Add(-11*time.Minute)
 
 	testCases := []struct {
 		name    string
@@ -59,7 +59,7 @@ func TestCollect(t *testing.T) {
 				Timestamps: []time.Time{newest, oldest}, Values: []float64{42.5, 10},
 			}}},
 			want: `
-aws_ec_2_cpu_utilization_average{AutoScalingGroupName="my-asg"} 42.5 1589108725000
+aws_ec_2_cpu_utilization_average{AutoScalingGroupName="my-asg"} 42.5
 test_build_info{branch="main",goversion="go1",revision="abc",version="v1"} 1
 test_collector_metrics_scrapes_success_total 1
 test_metrics_total 1
@@ -126,7 +126,7 @@ test_up 1
 				if want := time.Date(2020, 5, 10, 10, 55, 0, 0, time.UTC); !params.StartTime.Equal(want) {
 					t.Errorf("start: got %v, want %v", params.StartTime, want)
 				}
-				if want := time.Date(2020, 5, 10, 11, 15, 0, 0, time.UTC); !params.EndTime.Equal(want) {
+				if want := time.Date(2020, 5, 10, 11, 5, 0, 0, time.UTC); !params.EndTime.Equal(want) {
 					t.Errorf("end: got %v, want %v", params.EndTime, want)
 				}
 				return tc.out, tc.err
@@ -259,10 +259,71 @@ MetricDataQueries:
 	want := strings.NewReader(`
 # HELP aws_ec_2_cpu_utilization_average aws_ec_2_cpu_utilization_average represent the AWS CloudWatch Metric: AWS/EC2 --> CPUUtilization, Statistic: Average
 # TYPE aws_ec_2_cpu_utilization_average gauge
-aws_ec_2_cpu_utilization_average{AutoScalingGroupName="",InstanceId="i-1"} 1 1000
-aws_ec_2_cpu_utilization_average{AutoScalingGroupName="asg",InstanceId=""} 2 1000
+aws_ec_2_cpu_utilization_average{AutoScalingGroupName="",InstanceId="i-1"} 1
+aws_ec_2_cpu_utilization_average{AutoScalingGroupName="asg",InstanceId=""} 2
 `)
 	if err := testutil.CollectAndCompare(c, want, "aws_ec_2_cpu_utilization_average"); err != nil {
+		t.Error(err)
+	}
+}
+
+// CloudWatch also answers with the period in progress, whose Sum is not the
+// total yet. Each query has its own period.
+func TestCollectOnlyFinishedPeriods(t *testing.T) {
+	now := time.Date(2020, 5, 10, 11, 6, 25, 0, time.UTC)
+	at := func(hour, minute int) time.Time { return time.Date(2020, 5, 10, hour, minute, 0, 0, time.UTC) }
+
+	var conf config.MetricDataQueriesConf
+	err := yaml.Load([]byte(`
+MetricDataQueries:
+  - Id: minute
+    MetricStat: {Metric: {Namespace: AWS/Lambda, MetricName: Errors}, Stat: Sum, Period: 60}
+  - Id: five
+    MetricStat: {Metric: {Namespace: AWS/Lambda, MetricName: Invocations}, Stat: Sum}
+  - Id: hour
+    MetricStat: {Metric: {Namespace: AWS/Lambda, MetricName: Throttles}, Stat: Sum, Period: 3600}
+  - Id: started
+    MetricStat: {Metric: {Namespace: AWS/Lambda, MetricName: Duration}, Stat: Sum}
+`), &conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries, err := metrics.NewQueries(conf.MetricDataQueries)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	api := mockGetMetricDataAPI(func(_ context.Context, in *cloudwatch.GetMetricDataInput, _ ...func(*cloudwatch.Options)) (*cloudwatch.GetMetricDataOutput, error) {
+		if in.StartTime.After(at(10, 0)) {
+			t.Errorf("start is %v, the last finished hour is not in the request", in.StartTime)
+		}
+		return &cloudwatch.GetMetricDataOutput{MetricDataResults: []types.MetricDataResult{
+			{Id: aws.String("minute"), Timestamps: []time.Time{at(11, 6), at(11, 5), at(11, 4)}, Values: []float64{25, 60, 61}},
+			{Id: aws.String("five"), Timestamps: []time.Time{at(11, 5), at(11, 0)}, Values: []float64{85, 300}},
+			{Id: aws.String("hour"), Timestamps: []time.Time{at(11, 0), at(10, 0)}, Values: []float64{385, 3600}},
+			{Id: aws.String("started"), Timestamps: []time.Time{at(11, 5)}, Values: []float64{85}},
+		}}, nil
+	})
+	c := New(Config{Name: "test", Period: 5 * time.Minute, TimeWindow: 10 * time.Minute, Timeout: time.Minute},
+		queries, api, func() time.Time { return now }, slog.New(slog.DiscardHandler))
+
+	// Without the time of CloudWatch: it is too old for Prometheus
+	want := `
+# HELP aws_lambda_errors_sum aws_lambda_errors_sum represent the AWS CloudWatch Metric: AWS/Lambda --> Errors, Statistic: Sum
+# TYPE aws_lambda_errors_sum gauge
+aws_lambda_errors_sum 60
+# HELP aws_lambda_invocations_sum aws_lambda_invocations_sum represent the AWS CloudWatch Metric: AWS/Lambda --> Invocations, Statistic: Sum
+# TYPE aws_lambda_invocations_sum gauge
+aws_lambda_invocations_sum 300
+# HELP aws_lambda_throttles_sum aws_lambda_throttles_sum represent the AWS CloudWatch Metric: AWS/Lambda --> Throttles, Statistic: Sum
+# TYPE aws_lambda_throttles_sum gauge
+aws_lambda_throttles_sum 3600
+# HELP test_collector_metrics_scrapes_empty_total The total number of metrics AWS CloudWatch API scraped with empty results.
+# TYPE test_collector_metrics_scrapes_empty_total gauge
+test_collector_metrics_scrapes_empty_total 1
+`
+	if err := testutil.CollectAndCompare(c, strings.NewReader(want), "aws_lambda_errors_sum", "aws_lambda_invocations_sum",
+		"aws_lambda_throttles_sum", "aws_lambda_duration_sum", "test_collector_metrics_scrapes_empty_total"); err != nil {
 		t.Error(err)
 	}
 }

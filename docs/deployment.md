@@ -165,7 +165,6 @@ spec:
     - port: metrics
       interval: 1m
       scrapeTimeout: 30s
-      honorTimestamps: false
 ```
 
 > [!CAUTION]
@@ -242,7 +241,6 @@ scrape_configs:
   - job_name: aws_cloudwatch
     scrape_interval: 1m
     scrape_timeout: 30s
-    honor_timestamps: false
     static_configs:
       - targets: ["exporter-ireland:9690"]
         labels:

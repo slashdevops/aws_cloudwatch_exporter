@@ -7,7 +7,6 @@ scrape_configs:
   - job_name: aws_cloudwatch
     scrape_interval: 1m
     scrape_timeout: 30s
-    honor_timestamps: false
     static_configs:
       - targets: ["localhost:9690"]
 ```
@@ -16,52 +15,38 @@ scrape_configs:
 |---|---|
 | `scrape_interval` | 💸 It decides the cost, see [Costs and limits](cost.md). A shorter interval than the period of the metrics only repeats values. |
 | `scrape_timeout` | ⏱️ The default, 10s, can be too short for CloudWatch. Do not make it shorter than [`writeTimeout`](server.md#%EF%B8%8F-writetimeout). |
-| `honor_timestamps` | 🕐 Without `false` you lose data. The next section explains it. |
 
-## 🕐 Why `honor_timestamps: false`
+## 🕐 Which value you get
 
-CloudWatch values are from some minutes ago, and the exporter sends each one with its original time. By default
-Prometheus stores them with that time, and this has two problems:
+For each metric, the exporter sends the value of the **last finished period**. It ignores the one in progress, because
+its value is not final: a `Sum` starts near zero in each period.
 
-1. 👻 **Metrics that disappear.** A query only sees the values of the last 5 minutes. When the newest value in
-   CloudWatch is older than that, the metric exists but the graph is empty.
-2. 📉 **Wrong totals.** The newest period may not have finished. Prometheus keeps the first value it receives for each
-   time and discards the next ones, which were more complete.
+With a period of 5 minutes, at 11:06 you get the value from 11:00 to 11:05, and it is the same until 11:10. So the graphs
+are some minutes behind the ones in AWS. For more recent values, use a shorter [`Period`](metrics.md#-fields).
 
-With `honor_timestamps: false` Prometheus uses the time of the scrape. The cost is that the graphs are some minutes
-to the right of the graphs in AWS.
+The value does not have the time of CloudWatch, and Prometheus stores it with the time of the scrape.
 
-If you prefer the original times, use `last_over_time` in the queries, with a range that covers the delay. It solves
-the first problem, but not the second:
+> [!NOTE]
+> 📬 Some AWS services send their data late. In the first minutes after a period ends, a `Sum` can still grow until all the
+> data has arrived. In an alert, `for: 5m` avoids most of the false alarms.
 
-```promql
-last_over_time(aws_ec_2_cpu_utilization_average[15m])
-```
+> [!IMPORTANT]
+> ⬆️ Before the version 0.1.2 the exporter sent the period in progress, with the time of CloudWatch. The totals were too
+> low, and some metrics disappeared from the graphs. If you have `honor_timestamps: false` because of it, you do not need
+> it anymore.
 
 ## ➕ `Sum` and `SampleCount`
 
-> [!WARNING]
-> ⚠️ **Known limitation.** The exporter sends the value of the newest period, which is usually still in progress. A
-> `Sum` starts each period near zero and grows until the period ends. `SampleCount` does the same.
+They are the total of **one** period, not a counter that always grows. Prometheus repeats the value in every scrape of
+the period, so:
 
-For example, with a real total of 60 requests per minute and a scrape every 10 seconds, Prometheus stores:
-
-| | Values stored |
-|---|---|
-| ✅ `honor_timestamps: false` | 5, 15, 25, 35, 45, 55, 5, 15, 25… |
-| ❌ `honor_timestamps: true` | 2, 2, 2… |
-
-With `honor_timestamps: false`, take the maximum of a time longer than the period. The result is approximate, and
-closer to the real total with more scrapes in each period:
+- 🚫 Do not use `rate()` or `increase()`. They are for counters.
+- 🚫 Do not use `sum_over_time()`. It adds the same value many times.
+- ✅ For a rate per second, divide by the seconds of the period. With a period of 60:
 
 ```promql
-max_over_time(aws_application_elb_request_count_sum[10m])
+aws_application_elb_request_count_sum / 60
 ```
-
-🚫 Do not use `rate()` or `increase()`: these metrics are gauges, not counters.
-
-`Average`, `Minimum`, `Maximum` and the percentiles do not grow this way. During the period they are calculated with
-the data received so far.
 
 ## 🔍 Queries
 
