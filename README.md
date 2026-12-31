@@ -1,129 +1,128 @@
 # aws_cloudwatch_exporter
 
 [![Release](https://github.com/slashdevops/aws_cloudwatch_exporter/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/slashdevops/aws_cloudwatch_exporter/actions/workflows/release.yml)
+[![CodeQL](https://github.com/slashdevops/aws_cloudwatch_exporter/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/slashdevops/aws_cloudwatch_exporter/actions/workflows/codeql.yml)
+![GitHub go.mod Go version](https://img.shields.io/github/go-mod/go-version/slashdevops/aws_cloudwatch_exporter?style=plastic)
+[![GitHub release](https://img.shields.io/github/v/release/slashdevops/aws_cloudwatch_exporter)](https://github.com/slashdevops/aws_cloudwatch_exporter/releases/latest)
 ![Docker Pulls](https://img.shields.io/docker/pulls/slashdevops/aws-cloudwatch-exporter)
+[![license](https://img.shields.io/github/license/slashdevops/aws_cloudwatch_exporter.svg)](LICENSE)
 
-Prometheus exporter for AWS CloudWatch
+A [Prometheus](https://prometheus.io) exporter for [Amazon CloudWatch](https://aws.amazon.com/cloudwatch/) metrics.
 
-This exporter used the [AWS CloudWatch GetMetricsData API call](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html), please it is important you read
+**🎯 You choose the metrics** - The exporter requests only the metrics you list, up to 500 in a single
+[GetMetricData](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html) request.
 
-* [cloudwatch-getmetricdata-api](https://aws.amazon.com/premiumsupport/knowledge-center/cloudwatch-getmetricdata-api/)
-* [Amazon CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/?nc1=h_ls)
+> [!WARNING]
+> 💸 **AWS charges for every metric in every scrape**, and it is not part of the free tier.
+> Read [Costs and limits](docs/cost.md) before you start.
 
-**WARNING**:
+## ✨ Key Features
 
-* The use of this exporter could be expensive, this need be used taking care.
+- 📦 **One request for all the metrics** - Up to 500 metrics per scrape
+- 📝 **The format of AWS** - The metrics files use the same fields as the CloudWatch API, in YAML or JSON
+- 📊 **Every statistic** - `Average`, `Sum`, `Maximum`, percentiles such as `p99`, trimmed means and more
+- 🔐 **Every AWS credential** - Environment variables, profiles, SSO, roles to assume, EKS, ECS and EC2 roles
+- 🧪 **Test before production** - Commands to check the metrics files and see what AWS answers
+- 🩺 **It monitors itself** - Metrics about its own scrapes, a health endpoint and the Go profiler
+- 🐳 **Ready to run** - Container images for `amd64` and `arm64`, and binaries for Linux, macOS and Windows
 
-**NOTES**:
+## 🚀 Quick Start
 
-* When you use [AWS CloudWatch GetMetricsData API call](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html) with 1 request you can get 500 metrics a time, so
-read the links above before use it.
+**1️⃣ Define a metric** in `metrics.yaml`. Use the name of one of your Auto Scaling groups:
 
-LIMITATIONS:
-
-* You could define 500 metrics queries in total (a future release will allow more)
-
-## Configuration
-
-### Server
-
-To configure the server you have 3 ways:
-
-1. Configuration Files   (i.e.: ./server.yaml)
-2. Environment Variables (i.e.: SERVER_PORT, SERVER_ADDRESS, etc)
-3. Program Flags         (i.e.: --serverPort, --serverAddress,etc)
-
-### Metrics Queries
-
-This exporter used the standard metrics queries format used by [AWS CloudWatch API GetMetricData](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html)
-More information at [metrics.md](docs/metrics.md)
-
-### Docs
-
-* [server.yaml](docs/server.md)
-* [metrics.yaml](docs/metrics.md)
-
-### Running
-
-#### Docker
-
-Using your own `~/.aws` configuration in local
-
-```bash
-docker run --rm \
-    -i \
-    -u nobody:nogroup \
-    --privileged \
-    -v ~/tmp/queries/m1.yaml:/home/nobody/m1.yaml:ro \
-    -v ~/tmp/queries/m2.yaml:/home/nobody/m2.yaml:ro \
-    -v /tmp/:/home/nobody/tmp/:rw \
-    -v ~/.aws:/home/nobody/.aws:ro \
-    -e "AWS_PROFILE=slashdevops" \
-    slashdevops/aws-cloudwatch-exporter:latest metrics get --metricsFiles /home/nobody/m1.yaml --outFile /home/nobody/tmp/out.yaml
+```yaml
+MetricDataQueries:
+  - Id: asg_cpu
+    MetricStat:
+      Metric:
+        Namespace: AWS/EC2
+        MetricName: CPUUtilization
+        Dimensions:
+          - Name: AutoScalingGroupName
+            Value: my-asg
+      Stat: Average
 ```
 
-Check the result
+**2️⃣ Start the exporter** with your AWS credentials in the environment:
 
 ```bash
-cat /tmp/out.yaml
+docker run --rm -p 9690:9690 \
+    -e AWS_REGION -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+    -v "$PWD/metrics.yaml:/config/metrics.yaml:ro" \
+    slashdevops/aws-cloudwatch-exporter:latest \
+    server start --address 0.0.0.0 --metricsFiles /config/metrics.yaml
 ```
 
-Start the server. Inside a container it has to listen on all the addresses, the default is only `127.0.0.1`
+**3️⃣ Get the metrics**:
 
 ```bash
-docker run --rm \
-    -p 9690:9690 \
-    -v ~/tmp/queries/m1.yaml:/home/nobody/m1.yaml:ro \
-    -v ~/.aws:/home/nobody/.aws:ro \
-    -e "AWS_PROFILE=slashdevops" \
-    slashdevops/aws-cloudwatch-exporter:latest server start --address 0.0.0.0 --metricsFiles /home/nobody/m1.yaml
+curl -s http://localhost:9690/metrics | grep '^aws_ec_2'
 ```
 
-The metrics are in http://localhost:9690/metrics
-
-#### Binary
-
-If you download the binary from releases
-
-```bash
-AWS_PROFILE="slashdevops" \
-./aws_cloudwatch_exporter metrics get \
-    --metricsFiles ~/tmp/queries/m1.yaml \
-    --debug
+```text
+aws_ec_2_cpu_utilization_average{AutoScalingGroupName="my-asg"} 10.9 1798726140000
 ```
 
-## Development / Contributing
+👉 The [Getting started](docs/getting-started.md) tutorial continues from here, up to a graph in Prometheus.
 
-Requires Go (the version in [go.mod](go.mod)) and make; [podman](https://podman.io/) only for the container images.
+## 🧭 How It Works
 
-```bash
-make help   # list every target
-make        # clean, lint, test and build into ./build
+```mermaid
+flowchart LR
+    P["📈 Prometheus"] -->|"GET /metrics"| E["🔁 Exporter"]
+    F["📝 metrics.yaml"] -.->|"what to request"| E
+    E -->|"GetMetricData<br/>(up to 500 metrics)"| C["☁️ Amazon CloudWatch"]
+    C -->|"values"| E
+    E -->|"newest value of each metric"| P
+
+    classDef prom fill:#fff3e0,stroke:#fb8c00,color:#e65100
+    classDef exp fill:#e8f5e9,stroke:#43a047,color:#1b5e20
+    classDef aws fill:#e1f5ff,stroke:#0288d1,color:#01579b
+    class P prom
+    class E,F exp
+    class C aws
 ```
 
-How the code is organized:
+There is no cache: every request to `/metrics` is a request to AWS. More in [Architecture](docs/architecture.md).
 
-* `main.go` creates the real dependencies (AWS client, clock) and injects them in the commands.
-* `cmd` has the commands. They only connect the packages below.
-* `internal/config` reads and validates the configuration.
-* `internal/metrics` translates the metrics queries to CloudWatch and Prometheus, and requests the data.
-* `internal/collector` is the Prometheus collector.
-* `internal/web` and `internal/server` are the http routes and server.
-* `internal/awshelper` loads the AWS credentials.
+## 📚 Documentation
 
-AWS is behind an interface with the only operation used, so the tests [mock it with a function](https://docs.aws.amazon.com/sdk-for-go/v2/developer-guide/unit-testing.html).
-Prefer the standard library to a new dependency.
+| | Guide | What is in it |
+|---|---|---|
+| 🚀 | [Getting started](docs/getting-started.md) | Tutorial: from nothing to a graph in Prometheus |
+| 📝 | [Metrics files](docs/metrics.md) | Choose the metrics, their names in Prometheus, examples by service |
+| ⚙️ | [Server configuration](docs/server.md) | Every option, as a file, environment variable or flag |
+| 🔐 | [AWS credentials](docs/aws-credentials.md) | The IAM policy, profiles, roles, EKS, ECS and EC2 |
+| 🚢 | [Deployment](docs/deployment.md) | Containers, Kubernetes and systemd |
+| 📈 | [Prometheus](docs/prometheus.md) | Scrape configuration, queries, alerts and the exporter's own metrics |
+| 💸 | [Costs and limits](docs/cost.md) | What AWS charges and how to spend less |
+| 🩺 | [Troubleshooting](docs/troubleshooting.md) | Errors, what they mean and how to fix them |
+| ⌨️ | [Command line](docs/cli.md) | Every command, with examples |
+| 🏛️ | [Architecture](docs/architecture.md) | Components, the life of a scrape and the design decisions |
+| 🛠️ | [Development](docs/development.md) | How the code is organized, how to test it and extend it |
 
-The commits follow [Conventional Commits](https://www.conventionalcommits.org/), the releases [depend on them](docs/release.md).
+## 📥 Installation
 
-More information at [build.md](docs/build.md) and [release.md](docs/release.md)
+| | Where | |
+|---|---|---|
+| 🐳 | Container image | [`slashdevops/aws-cloudwatch-exporter`](https://hub.docker.com/r/slashdevops/aws-cloudwatch-exporter) |
+| 💾 | Binaries | [GitHub releases](https://github.com/slashdevops/aws_cloudwatch_exporter/releases/latest) |
+| 🔨 | From the source | `make build`, see [How to build](docs/build.md) |
 
-## License
+## 🤝 Contributing
 
-This software is released under the APACHE LICENSE, VERSION 2.0:
+Contributions are welcome! Before opening a pull request:
 
-* [http://www.apache.org/licenses/LICENSE-2.0](http://www.apache.org/licenses/LICENSE-2.0)
+1. ✅ `make` passes. It runs the linters, the tests and the build.
+2. 🧪 The changes have tests, and the documentation is updated.
+3. 💬 The commits follow [Conventional Commits](https://www.conventionalcommits.org/). The [releases](docs/release.md) depend on them.
 
-## Author Information
+[Development](docs/development.md) explains the code.
 
-* [Christian González Di Antonio](https://github.com/christiangda)
+## 📄 License
+
+Apache License 2.0. See [LICENSE](LICENSE) for details.
+
+## 👤 Author
+
+[Christian González Di Antonio](https://github.com/christiangda)

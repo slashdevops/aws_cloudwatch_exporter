@@ -1,10 +1,12 @@
-# How to Release
+# 🏷️ How to release
 
 Releases are automatic. Every push to `main` runs the [release workflow](../.github/workflows/release.yml),
 where [semantic-release](https://semantic-release.gitbook.io/) reads the commits since the last tag and decides
 the next version. Do not create tags by hand.
 
 The commits follow [Conventional Commits](https://www.conventionalcommits.org/). Every pull request checks it.
+
+## 💬 Which commits publish a version
 
 | Commit | Release | Example |
 |---|---|---|
@@ -15,10 +17,12 @@ The commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 
 For the 1.0.0, change the rule of the breaking changes in [.releaserc.yaml](../.releaserc.yaml) to `major`.
 
-A release has:
+## 📦 What is in a release
 
-* The binaries for linux, darwin and windows, on amd64 and arm64. Verify where a file comes from with
+* 💾 The binaries for linux, darwin and windows, on amd64 and arm64. Verify where a file comes from with
   `gh attestation verify <file> --repo slashdevops/aws_cloudwatch_exporter`
-* The container image in Docker Hub: `slashdevops/aws-cloudwatch-exporter`, with the version and `latest`
+* 🐳 The container image in Docker Hub: `slashdevops/aws-cloudwatch-exporter`, with the version and `latest`
 
-It is a draft until everything is ready. If a job fails, use "Re-run failed jobs" to continue.
+## 🚑 If it fails
+
+The release is a draft until everything is ready. If a job fails, use "Re-run failed jobs" to continue.
