@@ -36,6 +36,11 @@ func writeFile(t *testing.T, dir, name, content string) string {
 	return path
 }
 
+// query is a valid metrics query in the YAML flow style.
+func query(id string) string {
+	return "{Id: " + id + ", MetricStat: {Metric: {Namespace: AWS/EC2, MetricName: " + id + "}, Stat: Average}}"
+}
+
 func newTestLoader(t *testing.T, args []string, searchPaths ...string) *Loader {
 	t.Helper()
 
@@ -67,7 +72,7 @@ func newTestLoader(t *testing.T, args []string, searchPaths ...string) *Loader {
 
 func TestLoadPrecedence(t *testing.T) {
 	dir := t.TempDir()
-	metricsFile := writeFile(t, dir, "m.yaml", "MetricDataQueries: [{Id: m1}]")
+	metricsFile := writeFile(t, dir, "m.yaml", "MetricDataQueries: ["+query("m1")+"]")
 	serverFile := writeFile(t, dir, "server.yaml", "server: {port: 1000}\napplication: {metricStatPeriod: 1m}")
 
 	testCases := []struct {
@@ -132,9 +137,9 @@ func TestReadServerFile(t *testing.T) {
 func TestLoadMetricsFiles(t *testing.T) {
 	dir := t.TempDir()
 	files := []string{
-		writeFile(t, dir, "m1.yaml", "MetricDataQueries:\n  - Id: m1\n  - Id: m2\n    MetricStat: {Period: 60}\n"),
-		writeFile(t, dir, "m2.YML", "metricdataqueries:\n  - id: m3\n"), // the case does not matter
-		writeFile(t, dir, "m3.json", `{"MetricDataQueries": [{"Id": "m4"}]}`),
+		writeFile(t, dir, "m1.yaml", "MetricDataQueries:\n  - "+query("m1")+"\n  - "+strings.Replace(query("m2"), "Stat: Average", "Stat: Average, Period: 60", 1)+"\n"),
+		writeFile(t, dir, "m2.YML", strings.ToLower("MetricDataQueries: ["+query("m3")+"]")), // the case does not matter
+		writeFile(t, dir, "m3.json", `{"MetricDataQueries": [{"Id": "m4", "MetricStat": {"Metric": {"Namespace": "AWS/EC2", "MetricName": "m4"}, "Stat": "Average"}}]}`),
 	}
 
 	c, err := newTestLoader(t, []string{"--metricsFiles", strings.Join(files, ",")}).Load()
@@ -156,17 +161,26 @@ func TestLoadMetricsFiles(t *testing.T) {
 
 func TestLoadErrors(t *testing.T) {
 	dir := t.TempDir()
-	valid := writeFile(t, dir, "valid.yaml", "MetricDataQueries: [{Id: m1}]")
+	valid := writeFile(t, dir, "valid.yaml", "MetricDataQueries: ["+query("m1")+"]")
 	empty := writeFile(t, dir, "empty.yaml", "MetricDataQueries: []")
 	broken := writeFile(t, dir, "broken.yaml", "MetricDataQueries: [")
 	unknown := writeFile(t, dir, "m.txt", "")
 	many := writeFile(t, dir, "many.yaml", "MetricDataQueries:\n"+strings.Repeat("  - Id: m\n", MaxMetricDataQueries+1))
+
+	repeated := writeFile(t, dir, "repeated.yaml", "MetricDataQueries: ["+query("m1")+", "+query("m1")+"]")
+	badID := writeFile(t, dir, "id.yaml", "MetricDataQueries: ["+query("M1")+"]")
+	expression := writeFile(t, dir, "expression.yaml", `MetricDataQueries: [{Id: e1, Expression: "m1*2"}]`)
+	incomplete := writeFile(t, dir, "incomplete.yaml", "MetricDataQueries: [{Id: m1, MetricStat: {Metric: {Namespace: AWS/EC2}, Stat: Sum}}]")
 
 	testCases := []struct {
 		name string
 		args []string
 		want string
 	}{
+		{"repeated id", []string{"--metricsFiles", repeated}, "the Id is repeated"},
+		{"wrong id", []string{"--metricsFiles", badID}, "must start with a lowercase letter"},
+		{"expression", []string{"--metricsFiles", expression}, "Expression is not supported"},
+		{"incomplete", []string{"--metricsFiles", incomplete}, "MetricStat.Metric.MetricName is missing"},
 		{"no queries", []string{"--metricsFiles", empty}, "no metrics queries"},
 		{"too many queries", []string{"--metricsFiles", many}, "the limit is 500"},
 		{"missing file", []string{"--metricsFiles", filepath.Join(dir, "missing.yaml")}, "missing.yaml"},

@@ -37,9 +37,6 @@ import (
 // https://aws.amazon.com/premiumsupport/knowledge-center/cloudwatch-getmetricdata-api/
 // https://aws.amazon.com/cloudwatch/pricing/
 
-// scrapeTimeout limits the requests to CloudWatch of one scrape, retries included.
-const scrapeTimeout = 30 * time.Second
-
 // Queries are the metrics to collect.
 type Queries interface {
 	GetMetricDataInput(start, end time.Time, period time.Duration) *cloudwatch.GetMetricDataInput
@@ -61,6 +58,11 @@ type Config struct {
 	// Period and TimeWindow select the data to request, see metrics.TimeRange
 	Period     time.Duration
 	TimeWindow time.Duration
+
+	// Timeout limits one scrape: the wait for the one in progress, and the
+	// requests to CloudWatch with their retries. It has to be shorter than the
+	// time the server has to answer, or Prometheus gets nothing, not even up.
+	Timeout time.Duration
 }
 
 // Collector requests metrics to CloudWatch every time Prometheus scrapes it.
@@ -217,12 +219,12 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 
 // Collect implements prometheus.Collector.
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
+	// The interface of Prometheus has no context
+	ctx, cancel := context.WithTimeout(context.Background(), c.conf.Timeout)
+	defer cancel()
+
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
-
-	// The interface of Prometheus has no context
-	ctx, cancel := context.WithTimeout(context.Background(), scrapeTimeout)
-	defer cancel()
 
 	c.own.Info.Set(1)
 	c.scrape(ctx, ch)

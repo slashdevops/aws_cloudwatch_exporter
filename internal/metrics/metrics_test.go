@@ -17,6 +17,7 @@ package metrics
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +37,15 @@ func parseQueries(t *testing.T, doc string) []config.MetricDataQuery {
 	return c.MetricDataQueries
 }
 
+func newQueries(t *testing.T, queries []config.MetricDataQuery) *Queries {
+	t.Helper()
+	q, err := NewQueries(queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return q
+}
+
 func date(t *testing.T, s string) time.Time {
 	t.Helper()
 	d, err := time.Parse(time.RFC3339, s)
@@ -46,7 +56,7 @@ func date(t *testing.T, s string) time.Time {
 }
 
 func TestGetMetricDataInput(t *testing.T) {
-	queries := NewQueries(parseQueries(t, `
+	queries := newQueries(t, parseQueries(t, `
 MetricDataQueries:
   - Id: m1
     MetricStat:
@@ -93,9 +103,13 @@ MetricDataQueries:
 
 func TestGetMetricDataInputPeriodOverride(t *testing.T) {
 	conf := make([]config.MetricDataQuery, 3)
+	for i, id := range []string{"m1", "m2", "m3"} {
+		conf[i].ID = id
+		conf[i].MetricStat.Metric.MetricName = id
+	}
 	conf[1].MetricStat.Period = 60
 
-	got := NewQueries(conf).GetMetricDataInput(time.Time{}, time.Time{}, 5*time.Minute)
+	got := newQueries(t, conf).GetMetricDataInput(time.Time{}, time.Time{}, 5*time.Minute)
 
 	// The override belongs to its own metric, not to the ones after it
 	for i, want := range []int32{300, 60, 300} {
@@ -106,7 +120,7 @@ func TestGetMetricDataInputPeriodOverride(t *testing.T) {
 }
 
 func TestDescs(t *testing.T) {
-	queries := NewQueries(parseQueries(t, `
+	queries := newQueries(t, parseQueries(t, `
 MetricDataQueries:
   - Id: m2
     MetricStat:
@@ -131,7 +145,7 @@ MetricDataQueries:
 	}
 
 	const want = `Desc{fqName: "aws_dynamo_db_provisioned_write_capacity_units_maximum", ` +
-		`help: "aws_dynamo_db_provisioned_write_capacity_units_maximum represent the AWS CloudWatch Metric: AWS/DynamoDB --> ProvisionedWriteCapacityUnits, Dimensions: [TableName,Region], Statistic: Maximum, Unit: Count, Period: 60s", ` +
+		`help: "aws_dynamo_db_provisioned_write_capacity_units_maximum represent the AWS CloudWatch Metric: AWS/DynamoDB --> ProvisionedWriteCapacityUnits, Statistic: Maximum", ` +
 		`unit: "", constLabels: {Region="eu-west-1",TableName="Player"}, variableLabels: {}}`
 	if got := descs[0].String(); got != want {
 		t.Errorf("\n got: %s\nwant: %s", got, want)
@@ -143,6 +157,50 @@ MetricDataQueries:
 	if _, ok := queries.Desc("unknown"); ok {
 		t.Error("Desc(unknown): got a description")
 	}
+}
+
+func TestQueriesOfTheSameMetric(t *testing.T) {
+	const query = `
+  - Id: %ID
+    MetricStat:
+      Metric: {Namespace: AWS/EC2, MetricName: CPUUtilization, Dimensions: [{Name: %NAME, Value: %VALUE}]}
+      Stat: Average
+      Period: %PERIOD
+`
+	doc := func(queries ...[4]string) string {
+		out := "MetricDataQueries:"
+		for _, q := range queries {
+			out += strings.NewReplacer("%ID", q[0], "%NAME", q[1], "%VALUE", q[2], "%PERIOD", q[3]).Replace(query)
+		}
+		return out
+	}
+
+	t.Run("different dimensions", func(t *testing.T) {
+		queries := newQueries(t, parseQueries(t, doc(
+			[4]string{"m1", "InstanceId", "i-1", "60"},
+			[4]string{"m2", "AutoScalingGroupName", "asg", "300"},
+		)))
+
+		descs := queries.Descs()
+		for i, want := range []string{
+			`constLabels: {AutoScalingGroupName="",InstanceId="i-1"}`,
+			`constLabels: {AutoScalingGroupName="asg",InstanceId=""}`,
+		} {
+			if got := descs[i].String(); !strings.Contains(got, want) {
+				t.Errorf("got %s, want %s", got, want)
+			}
+		}
+	})
+
+	t.Run("same dimensions", func(t *testing.T) {
+		_, err := NewQueries(parseQueries(t, doc(
+			[4]string{"m1", "InstanceId", "i-1", "60"},
+			[4]string{"m2", "InstanceId", "i-1", "300"},
+		)))
+		if err == nil || !strings.Contains(err.Error(), "m1 and m2 are the same metric") {
+			t.Errorf("got error %v", err)
+		}
+	})
 }
 
 func TestTimeRange(t *testing.T) {

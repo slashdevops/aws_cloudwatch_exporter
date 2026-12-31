@@ -47,7 +47,7 @@ func (a *app) newServerCmd() (*cobra.Command, error) {
 	flags.String("address", appIP, "IP Address in the host where you want the service listen, empty means all addresses")
 	flags.Uint16("port", appPort, "Port in the host where you want the service listen")
 	flags.Duration("readTimeout", 2*time.Second, "ReadTimeout is the maximum duration for reading the entire request, including the body. "+serverDocs)
-	flags.Duration("writeTimeout", 5*time.Second, "WriteTimeout is the maximum duration before timing out writes of the response. "+serverDocs)
+	flags.Duration("writeTimeout", 30*time.Second, "WriteTimeout is the maximum duration before timing out writes of the response. AWS CloudWatch has 90% of it to answer. "+serverDocs)
 	flags.Duration("idleTimeout", 60*time.Second, "IdleTimeout is the maximum amount of time to wait for the next request when keep-alives are enabled. "+serverDocs)
 	flags.Duration("readHeaderTimeout", 5*time.Second, "ReadHeaderTimeout is the amount of time allowed to read request headers. "+serverDocs)
 	flags.Duration("shutdownTimeout", 30*time.Second, "The time you want to wait until connections established finish before shutdown the server")
@@ -87,6 +87,11 @@ func (a *app) serve(ctx context.Context, conf *config.All, logger *slog.Logger) 
 		return err
 	}
 
+	queries, err := metrics.NewQueries(conf.MetricDataQueries)
+	if err != nil {
+		return err
+	}
+
 	handler, err := newMetricsHandler(collector.New(
 		collector.Config{
 			Name:       conf.Name,
@@ -96,8 +101,9 @@ func (a *app) serve(ctx context.Context, conf *config.All, logger *slog.Logger) 
 			GoVersion:  conf.GoVersion,
 			Period:     conf.MetricStatPeriod,
 			TimeWindow: conf.MetricTimeWindow,
+			Timeout:    scrapeTimeout(conf.Server.WriteTimeout),
 		},
-		metrics.NewQueries(conf.MetricDataQueries), api, a.Now, logger,
+		queries, api, a.Now, logger,
 	))
 	if err != nil {
 		return err
@@ -114,6 +120,16 @@ func (a *app) serve(ctx context.Context, conf *config.All, logger *slog.Logger) 
 	}
 
 	return server.New(conf.Server, web.NewHandler(page, handler, logger), logger).Run(ctx)
+}
+
+// scrapeTimeout leaves part of the time to write the response, so a CloudWatch
+// too slow is reported to Prometheus as a failed scrape.
+func scrapeTimeout(writeTimeout time.Duration) time.Duration {
+	if writeTimeout <= 0 { // the server has no limit
+		return time.Minute
+	}
+
+	return writeTimeout - writeTimeout/10
 }
 
 // newMetricsHandler exposes a collector, along with the metrics of the Go

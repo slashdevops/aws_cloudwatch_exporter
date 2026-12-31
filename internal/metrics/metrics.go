@@ -16,8 +16,9 @@ limitations under the License.
 package metrics
 
 import (
+	"errors"
 	"fmt"
-	"strings"
+	"maps"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -35,13 +36,34 @@ type Queries struct {
 	descs   map[string]*prometheus.Desc // by query id
 }
 
-func NewQueries(queries []config.MetricDataQuery) *Queries {
-	descs := make(map[string]*prometheus.Desc, len(queries))
+// NewQueries returns an error when two queries are the same Prometheus metric.
+func NewQueries(queries []config.MetricDataQuery) (*Queries, error) {
+	// Prometheus needs the same labels in all the metrics with the same name.
+	// The ones a query does not have are empty, which is the same as absent.
+	names := make(map[string]prometheus.Labels)
 	for _, q := range queries {
-		descs[q.ID] = newDesc(q)
+		name := metricName(q)
+		if names[name] == nil {
+			names[name] = make(prometheus.Labels)
+		}
+		for _, d := range q.MetricStat.Metric.Dimensions {
+			names[name][d.Name] = ""
+		}
 	}
 
-	return &Queries{queries: queries, descs: descs}
+	var errs []error
+	descs := make(map[string]*prometheus.Desc, len(queries))
+	seen := make(map[string]string, len(queries)) // the id of each metric
+	for _, q := range queries {
+		desc := newDesc(q, names[metricName(q)])
+		if id, ok := seen[desc.String()]; ok {
+			errs = append(errs, fmt.Errorf("metrics queries %s and %s are the same metric: %s", id, q.ID, metricName(q)))
+		}
+		seen[desc.String()] = q.ID
+		descs[q.ID] = desc
+	}
+
+	return &Queries{queries: queries, descs: descs}, errors.Join(errs...)
 }
 
 // GetMetricDataInput returns the request for the data of every query between
@@ -119,24 +141,18 @@ func metricName(q config.MetricDataQuery) string {
 		"_" + camelcase.ToSnake(q.MetricStat.Stat)
 }
 
-// newDesc returns the Prometheus metric of a query, with its dimensions as labels.
-func newDesc(q config.MetricDataQuery) *prometheus.Desc {
-	labels := make(prometheus.Labels)
-	var names []string
+// newDesc returns the Prometheus metric of a query, with its dimensions as
+// labels. The help has only what is common to all the metrics with that name,
+// because Prometheus needs it to be the same.
+func newDesc(q config.MetricDataQuery, labels prometheus.Labels) *prometheus.Desc {
+	labels = maps.Clone(labels)
 	for _, d := range q.MetricStat.Metric.Dimensions {
 		labels[d.Name] = d.Value
-		names = append(names, d.Name)
 	}
 
 	name := metricName(q)
-	help := fmt.Sprintf("%s represent the AWS CloudWatch Metric: %s --> %s, Dimensions: [%s], Statistic: %s",
-		name, q.MetricStat.Metric.Namespace, q.MetricStat.Metric.MetricName, strings.Join(names, ","), q.MetricStat.Stat)
-	if q.MetricStat.Unit != "" {
-		help += ", Unit: " + q.MetricStat.Unit
-	}
-	if q.MetricStat.Period > 0 {
-		help += fmt.Sprintf(", Period: %ds", q.MetricStat.Period)
-	}
+	help := fmt.Sprintf("%s represent the AWS CloudWatch Metric: %s --> %s, Statistic: %s",
+		name, q.MetricStat.Metric.Namespace, q.MetricStat.Metric.MetricName, q.MetricStat.Stat)
 
 	return prometheus.NewDesc(name, help, nil, labels)
 }

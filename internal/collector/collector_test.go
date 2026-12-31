@@ -32,6 +32,7 @@ import (
 	"github.com/prometheus/common/expfmt"
 	"github.com/slashdevops/aws_cloudwatch_exporter/internal/config"
 	"github.com/slashdevops/aws_cloudwatch_exporter/internal/metrics"
+	"go.yaml.in/yaml/v4"
 )
 
 type mockGetMetricDataAPI func(ctx context.Context, params *cloudwatch.GetMetricDataInput, optFns ...func(*cloudwatch.Options)) (*cloudwatch.GetMetricDataOutput, error)
@@ -132,7 +133,7 @@ test_up 1
 			})
 
 			var log bytes.Buffer
-			c := newTestCollector(api, now, &log)
+			c := newTestCollector(t, api, now, &log)
 
 			registry := prometheus.NewPedanticRegistry()
 			if err := registry.Register(c); err != nil {
@@ -166,7 +167,7 @@ func TestCollectRecovers(t *testing.T) {
 	api := mockGetMetricDataAPI(func(context.Context, *cloudwatch.GetMetricDataInput, ...func(*cloudwatch.Options)) (*cloudwatch.GetMetricDataOutput, error) {
 		return &cloudwatch.GetMetricDataOutput{}, err
 	})
-	c := newTestCollector(api, time.Now(), new(bytes.Buffer))
+	c := newTestCollector(t, api, time.Now(), new(bytes.Buffer))
 
 	testutil.CollectAndCount(c)
 	if up := testutil.ToFloat64(c.own.Up); up != 0 {
@@ -183,7 +184,8 @@ func TestCollectRecovers(t *testing.T) {
 	}
 }
 
-func newTestCollector(api metrics.GetMetricDataAPI, now time.Time, log *bytes.Buffer) *Collector {
+func newTestCollector(t *testing.T, api metrics.GetMetricDataAPI, now time.Time, log *bytes.Buffer) *Collector {
+	t.Helper()
 	var q config.MetricDataQuery
 	q.ID = "m1"
 	q.MetricStat.Stat = "Average"
@@ -194,12 +196,17 @@ func newTestCollector(api metrics.GetMetricDataAPI, now time.Time, log *bytes.Bu
 		Value string `mapstructure:"Value" json:"Value" yaml:"Value"`
 	}{"AutoScalingGroupName", "my-asg"})
 
+	queries, err := metrics.NewQueries([]config.MetricDataQuery{q})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	return New(
 		Config{
 			Name: "test", Version: "v1", Revision: "abc", Branch: "main", GoVersion: "go1",
-			Period: 5 * time.Minute, TimeWindow: 10 * time.Minute,
+			Period: 5 * time.Minute, TimeWindow: 10 * time.Minute, Timeout: time.Minute,
 		},
-		metrics.NewQueries([]config.MetricDataQuery{q}), api,
+		queries, api,
 		func() time.Time { return now },
 		slog.New(slog.NewTextHandler(log, nil)),
 	)
@@ -215,4 +222,47 @@ func notZero(text string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// The same metric with different dimensions was rejected by Prometheus.
+func TestCollectSameMetricDifferentDimensions(t *testing.T) {
+	var conf config.MetricDataQueriesConf
+	err := yaml.Load([]byte(`
+MetricDataQueries:
+  - Id: m1
+    MetricStat:
+      Metric: {Namespace: AWS/EC2, MetricName: CPUUtilization, Dimensions: [{Name: InstanceId, Value: i-1}]}
+      Stat: Average
+  - Id: m2
+    MetricStat:
+      Metric: {Namespace: AWS/EC2, MetricName: CPUUtilization, Dimensions: [{Name: AutoScalingGroupName, Value: asg}]}
+      Stat: Average
+`), &conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries, err := metrics.NewQueries(conf.MetricDataQueries)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.UnixMilli(1000)
+	api := mockGetMetricDataAPI(func(context.Context, *cloudwatch.GetMetricDataInput, ...func(*cloudwatch.Options)) (*cloudwatch.GetMetricDataOutput, error) {
+		return &cloudwatch.GetMetricDataOutput{MetricDataResults: []types.MetricDataResult{
+			{Id: aws.String("m1"), Timestamps: []time.Time{now}, Values: []float64{1}},
+			{Id: aws.String("m2"), Timestamps: []time.Time{now}, Values: []float64{2}},
+		}}, nil
+	})
+	c := New(Config{Name: "test", Period: time.Minute, TimeWindow: time.Minute, Timeout: time.Minute},
+		queries, api, time.Now, slog.New(slog.DiscardHandler))
+
+	want := strings.NewReader(`
+# HELP aws_ec_2_cpu_utilization_average aws_ec_2_cpu_utilization_average represent the AWS CloudWatch Metric: AWS/EC2 --> CPUUtilization, Statistic: Average
+# TYPE aws_ec_2_cpu_utilization_average gauge
+aws_ec_2_cpu_utilization_average{AutoScalingGroupName="",InstanceId="i-1"} 1 1000
+aws_ec_2_cpu_utilization_average{AutoScalingGroupName="asg",InstanceId=""} 2 1000
+`)
+	if err := testutil.CollectAndCompare(c, want, "aws_ec_2_cpu_utilization_average"); err != nil {
+		t.Error(err)
+	}
 }
