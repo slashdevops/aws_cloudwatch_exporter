@@ -220,7 +220,7 @@ container-build: ## Build the container images. Requires make build-dist
 				--build-arg OS=$(OS) \
 				--build-arg ARCH=$(ARCH) \
 				--tag $(CONTAINER_NAMESPACE)/$(CONTAINER_IMAGE_NAME):$(GIT_VERSION)-$(OS)-$(ARCH) \
-				--file ./Dockerfile . \
+				--file ./Containerfile . \
 			) \
 		) \
 	)

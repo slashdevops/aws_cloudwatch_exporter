@@ -1,0 +1,22 @@
+# https://semantic-release.gitbook.io/semantic-release/usage/configuration
+# How it is used: docs/release.md
+branches:
+  - main
+
+plugins:
+  - - "@semantic-release/commit-analyzer"
+    - releaseRules:
+        # While the version is 0.x a breaking change is a minor. Change it to
+        # major for the 1.0.0
+        - { breaking: true, release: minor }
+        - { type: refactor, release: patch }
+
+  - "@semantic-release/release-notes-generator"
+
+  # The release is a draft until the workflow has added the binaries
+  - - "@semantic-release/github"
+    - draftRelease: true
+      successComment: false
+      failComment: false
+      failTitle: false
+      releasedLabels: false

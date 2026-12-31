@@ -17,228 +17,200 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"net/http"
-	"net/http/pprof"
 	"os"
 	"time"
 
-	"github.com/aws/aws-sdk-go/service/cloudwatch"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"github.com/slashdevops/aws_cloudwatch_exporter/internal/awshelper"
-	"github.com/slashdevops/aws_cloudwatch_exporter/internal/collector"
 	"github.com/slashdevops/aws_cloudwatch_exporter/internal/metrics"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
-// metricsCmd represents the metrics command
-var (
-	metricsCmd = &cobra.Command{
+func (a *app) newMetricsCmd() (*cobra.Command, error) {
+	cmd := &cobra.Command{
 		Use:   "metrics [commands]",
 		Short: "Useful to debug your metrics defined into the queries files.",
 		Long: `The set of commands defined here are usefully to check and test the metrics
 defined into your metrics queries files.`,
 	}
 
-	metricsGetCmd = &cobra.Command{
+	getCmd, err := a.newMetricsGetCmd()
+	cmd.AddCommand(getCmd, a.newMetricsDisplayCmd(), a.newMetricsCollectCmd())
+
+	return cmd, err
+}
+
+func (a *app) newMetricsGetCmd() (*cobra.Command, error) {
+	var format, file string
+
+	cmd := &cobra.Command{
 		Use:   "get",
 		Short: "Execute a call to AWS CloudWatch API to get metrics defined into the metrics queries files.",
 		Long: `Using this command you can execute a call to AWS CloudWatch API to get metrics
 defined into the metrics queries files.`,
-		Run: func(cmd *cobra.Command, args []string) {
-			getCmd(cmd, args)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Before the request, which costs money
+			marshal, err := marshaller(format)
+			if err != nil {
+				return err
+			}
+
+			conf, logger, err := a.load(cmd, false)
+			if err != nil {
+				return err
+			}
+
+			api, err := a.NewMetricDataAPI(cmd.Context(), logger)
+			if err != nil {
+				return err
+			}
+
+			start, end := metrics.TimeRange(a.Now(), conf.MetricStatPeriod, conf.MetricTimeWindow)
+			logger.Debug("getting metrics", "start", start, "end", end, "period", conf.MetricStatPeriod)
+
+			input := metrics.NewQueries(conf.MetricDataQueries).GetMetricDataInput(start, end, conf.MetricStatPeriod)
+			data, err := metrics.Fetch(cmd.Context(), api, input)
+			if err != nil {
+				return fmt.Errorf("getting metrics: %w", err)
+			}
+
+			out, err := marshal(newMetricsOutput(data))
+			if err != nil {
+				return fmt.Errorf("encoding metrics: %w", err)
+			}
+
+			if file == "" {
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), string(out))
+				return err
+			}
+
+			// Readable by others on purpose: the container writes it as nobody into a mounted directory.
+			return os.WriteFile(file, out, 0o644) //nolint:gosec // G306
 		},
 	}
 
-	metricsDisplayPromDescCmd = &cobra.Command{
+	cmd.Flags().StringVar(&format, "outFormat", "yaml", "Output format for results, possible values: [yaml|json]")
+	cmd.Flags().StringVar(&file, "outFile", "", "Output file where to store the results.")
+
+	flags := cmd.PersistentFlags()
+	flags.Duration("metricStatPeriod", 5*time.Minute, "The AWS CloudWatch metrics query stats period")
+	flags.Duration("metricTimeWindow", 10*time.Minute, "Time windows gap used to get metrics stats")
+
+	return cmd, errors.Join(
+		a.loader.BindFlag("application.metricStatPeriod", flags.Lookup("metricStatPeriod")),
+		a.loader.BindFlag("application.metricTimeWindow", flags.Lookup("metricTimeWindow")),
+	)
+}
+
+func (a *app) newMetricsDisplayCmd() *cobra.Command {
+	return &cobra.Command{
 		Use:   "display",
 		Short: "Display prometheus metrics description build from metrics queries files.",
 		Long: `Using this command you can display prometheus metrics description build from metrics queries files
 into prometheus format, will be the exactly information you will see as a metric name, help string and dimensions.`,
-		Run: func(cmd *cobra.Command, args []string) {
-			displayPromDescCmd(cmd, args)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			conf, _, err := a.load(cmd, false)
+			if err != nil {
+				return err
+			}
+
+			for _, desc := range metrics.NewQueries(conf.MetricDataQueries).Descs() {
+				if _, err := fmt.Fprintln(cmd.OutOrStdout(), desc); err != nil {
+					return err
+				}
+			}
+
+			return nil
 		},
 	}
+}
 
-	metricsCollectCmd = &cobra.Command{
+func (a *app) newMetricsCollectCmd() *cobra.Command {
+	var (
+		address string
+		port    uint16
+	)
+
+	cmd := &cobra.Command{
 		Use:   "collect",
 		Short: "Start a basic web server with the collector working and every request is sent to AWS CloudWatch API to collect metrics.",
-		Long: `Using this command you can start a basic web server with the collector working and every request is sent 
-to AWS CloudWatch API to collect metrics,  this work as the command "server start", but you don't 
-need to use it as a replacement of the last command, this will be used only to test the result 
+		Long: `Using this command you can start a basic web server with the collector working and every request is sent
+to AWS CloudWatch API to collect metrics,  this work as the command "server start", but you don't
+need to use it as a replacement of the last command, this will be used only to test the result
 before moving to production state.`,
-		Run: func(cmd *cobra.Command, args []string) {
-			collectCmd(cmd, args)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			conf, logger, err := a.load(cmd, false)
+			if err != nil {
+				return err
+			}
+
+			conf.Server.Address = address
+			conf.Server.Port = port
+			conf.Server.WriteTimeout = 0 // no limit, this is for debugging
+
+			logger.Warn("this server is only for testing, use 'server start' for prometheus")
+
+			return a.serve(cmd.Context(), conf, logger)
 		},
 	}
-)
+	cmd.Flags().StringVar(&address, "address", appIP, "Server address, empty means all addresses")
+	cmd.Flags().Uint16Var(&port, "port", appPort, "Server port")
 
-func init() {
-	rootCmd.AddCommand(metricsCmd)
-	metricsCmd.AddCommand(metricsGetCmd)
-	metricsCmd.AddCommand(metricsDisplayPromDescCmd)
-	metricsCmd.AddCommand(metricsCollectCmd)
-
-	// Behavior parameters
-	metricsGetCmd.PersistentFlags().StringVar(&conf.Application.MetricStatPeriod, "metricStatPeriod", "5m", "The AWS CloudWatch metrics query stats period")
-	if err := viper.BindPFlag("application.metricStatPeriod", metricsGetCmd.PersistentFlags().Lookup("metricStatPeriod")); err != nil {
-		log.Error(err)
-	}
-	metricsGetCmd.PersistentFlags().StringVar(&conf.Application.MetricTimeWindow, "metricTimeWindow", "10m", "Time windows gap used to get metrics stats")
-	if err := viper.BindPFlag("application.metricTimeWindow", metricsGetCmd.PersistentFlags().Lookup("metricTimeWindow")); err != nil {
-		log.Error(err)
-	}
-
-	// local flags
-	metricsGetCmd.Flags().StringP("outFormat", "", "yaml", "Output format for results, possible values: [yaml|json]")
-	metricsGetCmd.Flags().StringP("outFile", "", "", "Output file where to store the results.")
-
-	metricsCollectCmd.Flags().StringP("address", "", appIP, "Server address, empty means all addresses")
-	metricsCollectCmd.Flags().Uint16P("port", "", appPort, "Server port")
+	return cmd
 }
 
-func getCmd(cmd *cobra.Command, args []string) {
+// metricsOutput is what "metrics get" writes. The types of the SDK are not
+// written as they are, because they have fields which are not data.
+type metricsOutput struct {
+	Messages          []message      `json:"Messages" yaml:"messages"`
+	MetricDataResults []metricResult `json:"MetricDataResults" yaml:"metricdataresults"`
+}
 
-	loadFromMetricsFiles(&conf)
-	validateMetricsQueries(&conf)
+type metricResult struct {
+	ID         *string     `json:"Id" yaml:"id"`
+	Label      *string     `json:"Label" yaml:"label"`
+	Messages   []message   `json:"Messages" yaml:"messages"`
+	StatusCode string      `json:"StatusCode" yaml:"statuscode"`
+	Timestamps []time.Time `json:"Timestamps" yaml:"timestamps"`
+	Values     []float64   `json:"Values" yaml:"values"`
+}
 
-	log.Debugf("Available configuration: %s", conf.ToJSON())
-	log.Debugf("Available Env Vars: %s", os.Environ())
+type message struct {
+	Code  *string `json:"Code" yaml:"code"`
+	Value *string `json:"Value" yaml:"value"`
+}
 
-	startTime, endTime, period := metrics.GetTimeStamps(time.Now(), conf.Application.MetricStatPeriod, conf.Application.MetricTimeWindow)
-	log.Debugf("Start Time: %s", startTime.Format(time.RFC3339))
-	log.Debugf("End Time: %s", endTime.Format(time.RFC3339))
-	log.Debugf("Period in seconds: %v s", int64(period/time.Second))
-
-	m := metrics.New(&conf)
-	mdi := m.GetMetricDataInput(startTime, endTime, period, "")
-
-	log.Debugf("Metrics queries: %s", mdi.String())
-
-	sess := awshelper.NewSession()
-	svc := cloudwatch.New(sess)
-	mdo, err := svc.GetMetricData(mdi)
-	if err != nil {
-		log.Fatalf("Error getting metrics: %v", err)
+func newMetricsOutput(data metrics.Data) metricsOutput {
+	var out metricsOutput
+	for _, m := range data.Messages {
+		out.Messages = append(out.Messages, message{Code: m.Code, Value: m.Value})
 	}
 
-	var outMetrics []byte
+	for _, r := range data.Results {
+		result := metricResult{
+			ID:         r.Id,
+			Label:      r.Label,
+			StatusCode: string(r.StatusCode),
+			Timestamps: r.Timestamps,
+			Values:     r.Values,
+		}
+		for _, m := range r.Messages {
+			result.Messages = append(result.Messages, message{Code: m.Code, Value: m.Value})
+		}
+		out.MetricDataResults = append(out.MetricDataResults, result)
+	}
 
-	outFormat, _ := cmd.Flags().GetString("outFormat")
-	switch outFormat {
+	return out
+}
+
+func marshaller(format string) (func(any) ([]byte, error), error) {
+	switch format {
 	case "yaml":
-		out, err := yaml.Marshal(mdo)
-		if err != nil {
-			log.Panicln(err)
-		}
-		outMetrics = out
+		return func(v any) ([]byte, error) { return yaml.Dump(v) }, nil
 	case "json":
-		out, err := json.MarshalIndent(mdo, "", " ")
-		if err != nil {
-			log.Panicln(err)
-		}
-		outMetrics = out
+		return func(v any) ([]byte, error) { return json.MarshalIndent(v, "", " ") }, nil
 	default:
-		log.Errorf("Invalid flag value outFormat: %s", outFormat)
+		return nil, fmt.Errorf("invalid value for outFormat %q, possible values: [yaml|json]", format)
 	}
-
-	outFile, _ := cmd.Flags().GetString("outFile")
-	if outFile != "" {
-		// Readable by others on purpose: the container writes it as nobody into a mounted directory.
-		if err := os.WriteFile(outFile, outMetrics, 0o644); err != nil { //nolint:gosec // G306
-			log.Panic(err)
-		}
-	} else {
-		log.Println(string(outMetrics))
-	}
-}
-
-func displayPromDescCmd(cmd *cobra.Command, args []string) {
-
-	loadFromMetricsFiles(&conf)
-	validateMetricsQueries(&conf)
-
-	log.Debugf("Available configuration: %s", conf.ToJSON())
-	log.Debugf("Available Env Vars: %s", os.Environ())
-
-	m := metrics.New(&conf)
-
-	for _, md := range m.GetMetricsDesc() {
-		log.Println(md.String())
-	}
-}
-
-func collectCmd(cmd *cobra.Command, args []string) {
-
-	loadFromMetricsFiles(&conf)
-	validateMetricsQueries(&conf)
-
-	log.Debugf("Available configuration: %s", conf.ToJSON())
-	log.Debugf("Available Env Vars: %s", os.Environ())
-
-	m := metrics.New(&conf)
-	sess := awshelper.NewSession()
-	cwc := cloudwatch.New(sess)
-
-	c := collector.New(&conf, m, cwc)
-
-	prometheus.MustRegister(c)
-	mux := http.NewServeMux()
-
-	// metrics path
-	mux.Handle("/metrics", promhttp.Handler())
-
-	// Debug & Profiling
-	mux.HandleFunc("/debug/pprof/", pprof.Index)
-	mux.HandleFunc("/debug/pprof/heap", pprof.Index)
-	mux.HandleFunc("/debug/pprof/mutex", pprof.Index)
-	mux.HandleFunc("/debug/pprof/goroutine", pprof.Index)
-	mux.HandleFunc("/debug/pprof/threadcreate", pprof.Index)
-	mux.HandleFunc("/debug/pprof/block", pprof.Index)
-	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
-	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
-	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
-	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
-
-	// default root path
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		_, err := w.Write([]byte(`<html>
-            <head><title>` + appName + ` Exporter</title></head>
-            <body>
-            <h1>` + appName + ` Exporter</h1>
-            <p><a href='/metrics'>Metrics</a></p>
-			<h2>Debug and profile</h2>
-            <p><a href='/debug/pprof/'>/debug/pprof</a></p>
-            <p><a href='/debug/pprof/heap'>/debug/pprof/heap</a></p>
-            <p><a href='/debug/pprof/mutex'>/debug/pprof/mutex</a></p>
-            <p><a href='/debug/pprof/goroutine'>/debug/pprof/goroutine</a></p>
-            <p><a href='/debug/pprof/threadcreate'>/debug/pprof/threadcreate</a></p>
-            <p><a href='/debug/pprof/block'>/debug/pprof/block</a></p>
-            <p><a href='/debug/pprof/cmdline'>/debug/pprof/cmdline</a></p>
-            <p><a href='/debug/pprof/profile'>/debug/pprof/profile</a></p>
-            <p><a href='/debug/pprof/symbol'>/debug/pprof/symbol</a></p>
-            <p><a href='/debug/pprof/trace'>/debug/pprof/trace</a></p>
-            </body>
-            </html>`))
-		if err != nil {
-			log.Error(err)
-		}
-	})
-
-	a, _ := cmd.Flags().GetString("address")
-	p, _ := cmd.Flags().GetUint16("port")
-	soc := fmt.Sprintf("%s:%v", a, p)
-
-	log.Infof("Starting test server on %s", soc)
-	log.Warn("Don't use this server as your default server used for prometheus exporter, instead use 'server start' command.")
-
-	srv := &http.Server{
-		Addr:              soc,
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	log.Fatal(srv.ListenAndServe())
 }

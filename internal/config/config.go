@@ -15,33 +15,12 @@ limitations under the License.
 */
 package config
 
-import (
-	"encoding/json"
-	"time"
-
-	"gopkg.in/yaml.v3"
-)
+import "time"
 
 type All struct {
 	ServerConf            `mapstructure:",squash"`
 	ApplicationConf       `mapstructure:",squash"`
 	MetricDataQueriesConf `mapstructure:",squash"`
-}
-
-func (c *All) ToJSON() string {
-	out, err := json.Marshal(c)
-	if err != nil {
-		panic(err)
-	}
-	return string(out)
-}
-
-func (c *All) ToYAML() string {
-	out, err := yaml.Marshal(c)
-	if err != nil {
-		panic(err)
-	}
-	return string(out)
 }
 
 // This is a convenient structure to allow config files nested (server.[keys])
@@ -78,23 +57,23 @@ type ApplicationConf struct {
 }
 
 type Application struct {
-	Name             string   `json:"name" yaml:"name"`
-	Description      string   `json:"description" yaml:"description"`
-	GitRepository    string   `json:"gitRepository" yaml:"gitRepository"`
-	Version          string   `json:"version" yaml:"version"`
-	Revision         string   `json:"revision" yaml:"revision"`
-	Branch           string   `json:"branch" yaml:"branch"`
-	BuildUser        string   `json:"buildUser" yaml:"buildUser"`
-	BuildDate        string   `json:"buildDate" yaml:"buildDate"`
-	GoVersion        string   `json:"goVersion" yaml:"goVersion"`
-	VersionInfo      string   `json:"versionInfo" yaml:"versionInfo"`
-	BuildInfo        string   `json:"buildInfo" yaml:"buildInfo"`
-	ServerFile       string   `mapstructure:"serverFile" json:"serverFile" yaml:"serverFile"`
-	HealthPath       string   `json:"healthPath" yaml:"healthPath"`
-	MetricsPath      string   `json:"metricsPath" yaml:"metricsPath"`
-	MetricsFiles     []string `mapstructure:"metricsFiles" json:"metricsFiles" yaml:"metricsFiles"`
-	MetricStatPeriod string   `mapstructure:"metricStatPeriod" json:"metricStatPeriod" yaml:"metricStatPeriod"`
-	MetricTimeWindow string   `mapstructure:"metricTimeWindow" json:"metricTimeWindow" yaml:"metricTimeWindow"`
+	Name             string        `json:"name" yaml:"name"`
+	Description      string        `json:"description" yaml:"description"`
+	GitRepository    string        `json:"gitRepository" yaml:"gitRepository"`
+	Version          string        `json:"version" yaml:"version"`
+	Revision         string        `json:"revision" yaml:"revision"`
+	Branch           string        `json:"branch" yaml:"branch"`
+	BuildUser        string        `json:"buildUser" yaml:"buildUser"`
+	BuildDate        string        `json:"buildDate" yaml:"buildDate"`
+	GoVersion        string        `json:"goVersion" yaml:"goVersion"`
+	VersionInfo      string        `json:"versionInfo" yaml:"versionInfo"`
+	BuildInfo        string        `json:"buildInfo" yaml:"buildInfo"`
+	ServerFile       string        `mapstructure:"serverFile" json:"serverFile" yaml:"serverFile"`
+	HealthPath       string        `json:"healthPath" yaml:"healthPath"`
+	MetricsPath      string        `json:"metricsPath" yaml:"metricsPath"`
+	MetricsFiles     []string      `mapstructure:"metricsFiles" json:"metricsFiles" yaml:"metricsFiles"`
+	MetricStatPeriod time.Duration `mapstructure:"metricStatPeriod" json:"metricStatPeriod" yaml:"metricStatPeriod"`
+	MetricTimeWindow time.Duration `mapstructure:"metricTimeWindow" json:"metricTimeWindow" yaml:"metricTimeWindow"`
 }
 
 // This is a convenient structure to allow config files nested (MetricDataQueries.[keys])
@@ -119,7 +98,7 @@ type MetricDataQuery struct {
 				Value string `mapstructure:"Value" json:"Value" yaml:"Value"`
 			} `mapstructure:"Dimensions" json:"Dimensions" yaml:"Dimensions"`
 		} `mapstructure:"Metric" json:"Metric" yaml:"Metric"`
-		Period int64  `mapstructure:"Period" json:"Period" yaml:"Period"`
+		Period int32  `mapstructure:"Period" json:"Period" yaml:"Period"`
 		Stat   string `mapstructure:"Stat" json:"Stat" yaml:"Stat"`
 		Unit   string `mapstructure:"Unit" json:"Unit" yaml:"Unit"`
 	} `mapstructure:"MetricStat" json:"MetricStat" yaml:"MetricStat"`

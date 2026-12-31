@@ -16,15 +16,17 @@ limitations under the License.
 package collector
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/aws/aws-sdk-go/service/cloudwatch"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
 	"github.com/prometheus/client_golang/prometheus"
-	log "github.com/sirupsen/logrus"
-	"github.com/slashdevops/aws_cloudwatch_exporter/internal/config"
 	"github.com/slashdevops/aws_cloudwatch_exporter/internal/metrics"
 )
 
@@ -35,252 +37,283 @@ import (
 // https://aws.amazon.com/premiumsupport/knowledge-center/cloudwatch-getmetricdata-api/
 // https://aws.amazon.com/cloudwatch/pricing/
 
-type OwnMetrics struct {
+// scrapeTimeout limits the requests to CloudWatch of one scrape, retries included.
+const scrapeTimeout = 30 * time.Second
+
+// Queries are the metrics to collect.
+type Queries interface {
+	GetMetricDataInput(start, end time.Time, period time.Duration) *cloudwatch.GetMetricDataInput
+	Desc(id string) (*prometheus.Desc, bool)
+	Descs() []*prometheus.Desc
+}
+
+// Config are the settings of the Collector.
+type Config struct {
+	// Name is the prefix of the metrics about the exporter itself
+	Name string
+
+	// Labels of the build_info metric
+	Version   string
+	Revision  string
+	Branch    string
+	GoVersion string
+
+	// Period and TimeWindow select the data to request, see metrics.TimeRange
+	Period     time.Duration
+	TimeWindow time.Duration
+}
+
+// Collector requests metrics to CloudWatch every time Prometheus scrapes it.
+// It implements prometheus.Collector.
+type Collector struct {
+	conf    Config
+	queries Queries
+	api     metrics.GetMetricDataAPI
+	now     func() time.Time
+	logger  *slog.Logger
+
+	mutex sync.Mutex // one scrape at a time
+	own   ownMetrics
+}
+
+// ownMetrics are the metrics about the exporter itself.
+type ownMetrics struct {
 	Up                     prometheus.Gauge
 	Info                   prometheus.Gauge
 	MetricsTotal           prometheus.Gauge
 	ScrapesSuccess         prometheus.Counter
 	ScrapesErrors          prometheus.Counter
 	ScrapesMessages        prometheus.Counter
-	MetricsScrapesSuccess  prometheus.Counter
-	MetricsScrapesErrors   prometheus.Counter
-	MetricsScrapesEmpty    prometheus.Counter
-	MetricsScrapesMessages prometheus.Counter
+	MetricsScrapesSuccess  prometheus.Gauge
+	MetricsScrapesErrors   prometheus.Gauge
+	MetricsScrapesEmpty    prometheus.Gauge
+	MetricsScrapesMessages prometheus.Gauge
 }
 
-type Collector struct {
-	conf       *config.All
-	svc        *cloudwatch.CloudWatch
-	metrics    metrics.Metrics
-	mutex      sync.RWMutex
-	ownMetrics *OwnMetrics
+func (m *ownMetrics) all() []prometheus.Metric {
+	return []prometheus.Metric{
+		m.Up,
+		m.Info,
+		m.MetricsTotal,
+		m.ScrapesSuccess,
+		m.ScrapesErrors,
+		m.ScrapesMessages,
+		m.MetricsScrapesSuccess,
+		m.MetricsScrapesErrors,
+		m.MetricsScrapesEmpty,
+		m.MetricsScrapesMessages,
+	}
 }
 
-func New(c *config.All, m metrics.Metrics, cwc *cloudwatch.CloudWatch) *Collector {
+// New returns a Collector of queries. now is the clock, time.Now outside of tests.
+func New(conf Config, queries Queries, api metrics.GetMetricDataAPI, now func() time.Time, logger *slog.Logger) *Collector {
 	return &Collector{
-		conf:    c,
-		svc:     cwc,
-		metrics: m,
-		ownMetrics: &OwnMetrics{
-			Up: prometheus.NewGauge(prometheus.GaugeOpts{
-				Namespace: c.Application.Name,
-				Name:      "up",
-				Help:      "Was the last scrape of " + c.Application.Name + " successful.",
-			}),
-			Info: prometheus.NewGauge(
-				prometheus.GaugeOpts{
-					Namespace: c.Application.Name,
-					Name:      "build_info",
-					Help: fmt.Sprintf(
-						"A metric with a constant '1' value labeled by version, revision, branch, and goversion from which %s was built.",
-						c.Application.Name,
-					),
-					ConstLabels: prometheus.Labels{
-						"version":   c.Version,
-						"revision":  c.Revision,
-						"branch":    c.Branch,
-						"goversion": c.GoVersion,
-					},
-				},
-			),
-			MetricsTotal: prometheus.NewGauge(
-				prometheus.GaugeOpts{
-					Namespace: c.Application.Name,
-					Name:      "metrics_total",
-					Help:      "The total number of metrics to be scraped and was defined as metrics queries files.",
-				},
-			),
-			ScrapesSuccess: prometheus.NewCounter(
-				prometheus.CounterOpts{
-					Namespace:   c.Application.Name,
-					Name:        "scrapes_success_total",
-					Help:        "The total number of times AWS CloudWatch API scraped for metrics with successful results.",
-					ConstLabels: nil,
-				},
-			),
-			ScrapesErrors: prometheus.NewCounter(
-				prometheus.CounterOpts{
-					Namespace:   c.Application.Name,
-					Subsystem:   "collector",
-					Name:        "scrapes_errors_total",
-					Help:        "The total number of times AWS CloudWatch API scraped for metrics with error results.",
-					ConstLabels: nil,
-				},
-			),
-			ScrapesMessages: prometheus.NewCounter(
-				prometheus.CounterOpts{
-					Namespace:   c.Application.Name,
-					Subsystem:   "collector",
-					Name:        "scrapes_messages_total",
-					Help:        "The total number of times AWS CloudWatch API scraped for metrics and we got some message results. (see exporter logs)",
-					ConstLabels: nil,
-				},
-			),
-			MetricsScrapesSuccess: prometheus.NewGauge(
-				prometheus.GaugeOpts{
-					Namespace:   c.Application.Name,
-					Subsystem:   "collector",
-					Name:        "metrics_scrapes_success_total",
-					Help:        "The total number of metrics AWS CloudWatch API scraped with successful results.",
-					ConstLabels: nil,
-				},
-			),
-			MetricsScrapesErrors: prometheus.NewGauge(
-				prometheus.GaugeOpts{
-					Namespace:   c.Application.Name,
-					Subsystem:   "collector",
-					Name:        "metrics_scrapes_errors_total",
-					Help:        "The total number of metrics AWS CloudWatch API scraped with errors results.",
-					ConstLabels: nil,
-				},
-			),
-			MetricsScrapesEmpty: prometheus.NewGauge(
-				prometheus.GaugeOpts{
-					Namespace:   c.Application.Name,
-					Subsystem:   "collector",
-					Name:        "metrics_scrapes_empty_total",
-					Help:        "The total number of metrics AWS CloudWatch API scraped with empty results.",
-					ConstLabels: nil,
-				},
-			),
-			MetricsScrapesMessages: prometheus.NewGauge(
-				prometheus.GaugeOpts{
-					Namespace:   c.Application.Name,
-					Subsystem:   "collector",
-					Name:        "metrics_scrapes_messages_total",
-					Help:        "The total number of metrics AWS CloudWatch API scraped and we got some messages results. (see exporter logs)",
-					ConstLabels: nil,
-				},
-			),
-		},
+		conf:    conf,
+		queries: queries,
+		api:     api,
+		now:     now,
+		logger:  logger,
+		own:     newOwnMetrics(conf),
 	}
 }
 
-// Implements prometheus.Collector Interface
+func newOwnMetrics(conf Config) ownMetrics {
+	return ownMetrics{
+		Up: prometheus.NewGauge(prometheus.GaugeOpts{
+			Namespace: conf.Name,
+			Name:      "up",
+			Help:      "Was the last scrape of " + conf.Name + " successful.",
+		}),
+		Info: prometheus.NewGauge(
+			prometheus.GaugeOpts{
+				Namespace: conf.Name,
+				Name:      "build_info",
+				Help: fmt.Sprintf(
+					"A metric with a constant '1' value labeled by version, revision, branch, and goversion from which %s was built.",
+					conf.Name,
+				),
+				ConstLabels: prometheus.Labels{
+					"version":   conf.Version,
+					"revision":  conf.Revision,
+					"branch":    conf.Branch,
+					"goversion": conf.GoVersion,
+				},
+			},
+		),
+		MetricsTotal: prometheus.NewGauge(
+			prometheus.GaugeOpts{
+				Namespace: conf.Name,
+				Name:      "metrics_total",
+				Help:      "The total number of metrics to be scraped and was defined as metrics queries files.",
+			},
+		),
+		ScrapesSuccess: prometheus.NewCounter(
+			prometheus.CounterOpts{
+				Namespace: conf.Name,
+				Name:      "scrapes_success_total",
+				Help:      "The total number of times AWS CloudWatch API scraped for metrics with successful results.",
+			},
+		),
+		ScrapesErrors: prometheus.NewCounter(
+			prometheus.CounterOpts{
+				Namespace: conf.Name,
+				Subsystem: "collector",
+				Name:      "scrapes_errors_total",
+				Help:      "The total number of times AWS CloudWatch API scraped for metrics with error results.",
+			},
+		),
+		ScrapesMessages: prometheus.NewCounter(
+			prometheus.CounterOpts{
+				Namespace: conf.Name,
+				Subsystem: "collector",
+				Name:      "scrapes_messages_total",
+				Help:      "The total number of times AWS CloudWatch API scraped for metrics and we got some message results. (see exporter logs)",
+			},
+		),
+		MetricsScrapesSuccess: prometheus.NewGauge(
+			prometheus.GaugeOpts{
+				Namespace: conf.Name,
+				Subsystem: "collector",
+				Name:      "metrics_scrapes_success_total",
+				Help:      "The total number of metrics AWS CloudWatch API scraped with successful results.",
+			},
+		),
+		MetricsScrapesErrors: prometheus.NewGauge(
+			prometheus.GaugeOpts{
+				Namespace: conf.Name,
+				Subsystem: "collector",
+				Name:      "metrics_scrapes_errors_total",
+				Help:      "The total number of metrics AWS CloudWatch API scraped with errors results.",
+			},
+		),
+		MetricsScrapesEmpty: prometheus.NewGauge(
+			prometheus.GaugeOpts{
+				Namespace: conf.Name,
+				Subsystem: "collector",
+				Name:      "metrics_scrapes_empty_total",
+				Help:      "The total number of metrics AWS CloudWatch API scraped with empty results.",
+			},
+		),
+		MetricsScrapesMessages: prometheus.NewGauge(
+			prometheus.GaugeOpts{
+				Namespace: conf.Name,
+				Subsystem: "collector",
+				Name:      "metrics_scrapes_messages_total",
+				Help:      "The total number of metrics AWS CloudWatch API scraped and we got some messages results. (see exporter logs)",
+			},
+		),
+	}
+}
+
+// Describe implements prometheus.Collector.
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- c.ownMetrics.Info.Desc()
-	ch <- c.ownMetrics.Up.Desc()
-	ch <- c.ownMetrics.MetricsTotal.Desc()
-	c.ownMetrics.ScrapesSuccess.Describe(ch)
-	c.ownMetrics.ScrapesErrors.Describe(ch)
-	c.ownMetrics.ScrapesMessages.Describe(ch)
-	c.ownMetrics.MetricsScrapesSuccess.Describe(ch)
-	c.ownMetrics.MetricsScrapesErrors.Describe(ch)
-	c.ownMetrics.MetricsScrapesEmpty.Describe(ch)
-	c.ownMetrics.MetricsScrapesMessages.Describe(ch)
-
-	// Describe all metrics constructed from metrics queries files
-	for _, md := range c.metrics.GetMetricsDesc() {
-		ch <- md
+	for _, m := range c.own.all() {
+		ch <- m.Desc()
+	}
+	for _, desc := range c.queries.Descs() {
+		ch <- desc
 	}
 }
 
-// Implements prometheus.Collector Interface
+// Collect implements prometheus.Collector.
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
-	c.mutex.Lock() // To protect metrics from concurrent collects.
+	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
-	// this metrics is constant
-	c.ownMetrics.Info.Set(1)
-	ch <- c.ownMetrics.Info
+	// The interface of Prometheus has no context
+	ctx, cancel := context.WithTimeout(context.Background(), scrapeTimeout)
+	defer cancel()
 
-	// Going to scrape metrics from yaml files
-	c.scrape(ch)
+	c.own.Info.Set(1)
+	c.scrape(ctx, ch)
+
+	for _, m := range c.own.all() {
+		ch <- m
+	}
 }
 
-// this do the job of scrape the metrics, parse the response from AWS CloudWatch and
-// create the prometheus metrics
-func (c *Collector) scrape(ch chan<- prometheus.Metric) {
-	c.ownMetrics.Up.Set(1)
+// scrape requests the metrics to CloudWatch and sends them to Prometheus.
+func (c *Collector) scrape(ctx context.Context, ch chan<- prometheus.Metric) {
+	start, end := metrics.TimeRange(c.now(), c.conf.Period, c.conf.TimeWindow)
+	input := c.queries.GetMetricDataInput(start, end, c.conf.Period)
 
-	// get the timestamps necessary to query metrics from AWS CloudWatch
-	//              points     period        now()
-	//                ↓        ↓→  ←↓         ↓
-	// [(startTime).............................(endTime)] → time
-	startTime, endTime, period := metrics.GetTimeStamps(
-		time.Now(),
-		c.conf.Application.MetricStatPeriod,
-		c.conf.Application.MetricTimeWindow)
+	// number of metrics to be scraped, as defined in the metrics files
+	c.own.MetricsTotal.Set(float64(len(input.MetricDataQueries)))
 
-	// TODO: Implement the paginator using nextoken
-	mdi := c.metrics.GetMetricDataInput(startTime, endTime, period, "")
-
-	// number of metrics to be scrape and defined in yaml files
-	c.ownMetrics.MetricsTotal.Set(float64(len(mdi.MetricDataQueries)))
-
-	// Scrape AWS CloudWatch Metrics
-	mdo, err := c.svc.GetMetricData(mdi)
+	data, err := metrics.Fetch(ctx, c.api, input)
 	if err != nil {
-		c.ownMetrics.Up.Set(0)
-		c.ownMetrics.ScrapesErrors.Inc()
-		log.Errorf("Error getting AWS CloudWatch Metrics %v", err)
-	} else {
-		c.ownMetrics.ScrapesSuccess.Inc()
+		c.own.Up.Set(0)
+		c.own.ScrapesErrors.Inc()
+		c.logger.Error("getting AWS CloudWatch metrics", "error", err)
+
+		return
+	}
+	c.own.Up.Set(1)
+	c.own.ScrapesSuccess.Inc()
+
+	if len(data.Messages) > 0 {
+		c.own.ScrapesMessages.Inc()
+		c.logger.Warn("AWS CloudWatch answered with messages", "messages", join(data.Messages))
 	}
 
-	// Some information came from the metrics scrape
-	// could be and error or a paginator message
-	if len(mdo.Messages) > 0 {
-		c.ownMetrics.ScrapesMessages.Inc()
-		var msgs []string
-		for _, m := range mdo.Messages {
-			msgs = append(msgs, *m.Value)
+	for _, result := range data.Results {
+		if metric, ok := c.convert(result); ok {
+			c.own.MetricsScrapesSuccess.Inc()
+			ch <- metric
 		}
-		mgssString := strings.Join(msgs, ",")
-		log.Warnf("GetMetricDataOutput Message field contain: %s", mgssString)
+	}
+}
+
+// convert returns the newest value of a result as a Prometheus metric, or false
+// when there is none.
+func (c *Collector) convert(result types.MetricDataResult) (prometheus.Metric, bool) {
+	id := aws.ToString(result.Id)
+	logger := c.logger.With("id", id, "label", aws.ToString(result.Label))
+
+	if result.StatusCode == types.StatusCodeInternalError {
+		c.own.MetricsScrapesErrors.Inc()
+		logger.Error("AWS CloudWatch failed to get the metric, check your metrics files")
+
+		return nil, false
 	}
 
-	for _, mdr := range mdo.MetricDataResults {
-
-		if *mdr.StatusCode == "InternalError" {
-			c.ownMetrics.MetricsScrapesErrors.Inc()
-			log.Errorf("Error gotten when scrap metric id: %s, label: %s. Check your metrics queries files.", *mdr.Id, *mdr.Label)
-			continue
-		}
-
-		// Some information came from the metric scrape
-		if len(mdr.Messages) > 0 {
-			c.ownMetrics.MetricsScrapesMessages.Inc()
-			var messages []string
-			for _, m := range mdr.Messages {
-				messages = append(messages, *m.Value)
-			}
-			mgsString := strings.Join(messages, ",")
-			log.Warnf("Message field for metric id: %s, contain: %s. Check your metrics queries files.", *mdr.Id, mgsString)
-		}
-
-		// no metric value came, continue with the next
-		if len(mdr.Values) == 0 {
-			c.ownMetrics.MetricsScrapesEmpty.Inc()
-			log.Warnf("No values gotten for metric id: %s. Check your metrics queries files.", *mdr.Id)
-			continue
-		}
-
-		// mdr.Timestamps[0] and mdr.Values[0] because the first value into de arrays is the newest value
-		// since we set ScanBy: TimestampDescending into GetMetricDataInput()
-		nm := prometheus.NewMetricWithTimestamp(
-			*mdr.Timestamps[0],
-			prometheus.MustNewConstMetric(
-				c.metrics.GetMetricDesc(*mdr.Id),
-				prometheus.GaugeValue,
-				*mdr.Values[0],
-			),
-		)
-
-		c.ownMetrics.MetricsScrapesSuccess.Inc()
-
-		// Notify scraped metrics to prometheus
-		ch <- nm
+	if len(result.Messages) > 0 {
+		c.own.MetricsScrapesMessages.Inc()
+		logger.Warn("AWS CloudWatch answered with messages for the metric, check your metrics files", "messages", join(result.Messages))
 	}
 
-	// Notify own metrics
-	ch <- c.ownMetrics.Up
-	ch <- c.ownMetrics.MetricsTotal
-	ch <- c.ownMetrics.ScrapesSuccess
-	ch <- c.ownMetrics.ScrapesErrors
-	ch <- c.ownMetrics.ScrapesMessages
-	ch <- c.ownMetrics.MetricsScrapesSuccess
-	ch <- c.ownMetrics.MetricsScrapesErrors
-	ch <- c.ownMetrics.MetricsScrapesEmpty
-	ch <- c.ownMetrics.MetricsScrapesMessages
+	if len(result.Values) == 0 || len(result.Timestamps) == 0 {
+		c.own.MetricsScrapesEmpty.Inc()
+		logger.Warn("the metric has no values, check your metrics files")
+
+		return nil, false
+	}
+
+	desc, ok := c.queries.Desc(id)
+	if !ok {
+		c.own.MetricsScrapesErrors.Inc()
+		logger.Error("AWS CloudWatch answered with a metric nobody asked for")
+
+		return nil, false
+	}
+
+	// The first value is the newest, because of ScanBy: TimestampDescending
+	metric, err := prometheus.NewConstMetric(desc, prometheus.GaugeValue, result.Values[0])
+	if err != nil {
+		c.own.MetricsScrapesErrors.Inc()
+		logger.Error("creating the Prometheus metric", "error", err)
+
+		return nil, false
+	}
+
+	return prometheus.NewMetricWithTimestamp(result.Timestamps[0], metric), true
+}
+
+func join(messages []types.MessageData) string {
+	values := make([]string, 0, len(messages))
+	for _, m := range messages {
+		values = append(values, aws.ToString(m.Value))
+	}
+
+	return strings.Join(values, ",")
 }

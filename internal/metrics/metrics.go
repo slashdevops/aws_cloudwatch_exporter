@@ -17,214 +17,146 @@ package metrics
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/cloudwatch"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
 	"github.com/prometheus/client_golang/prometheus"
-	log "github.com/sirupsen/logrus"
 	"github.com/slashdevops/aws_cloudwatch_exporter/internal/camelcase"
 	"github.com/slashdevops/aws_cloudwatch_exporter/internal/config"
 )
 
-type Metrics interface {
-	// Used to assemble the AWS GetMetricDataInput data structure
-	GetMetricDataInput(time.Time, time.Time, time.Duration, string) *cloudwatch.GetMetricDataInput
-
-	//
-	GetMetricDesc(id string) *prometheus.Desc
-	GetMetricsDesc() map[string]*prometheus.Desc
+// Queries translates the queries of the metrics files to CloudWatch queries and
+// to Prometheus metrics.
+type Queries struct {
+	queries []config.MetricDataQuery
+	descs   map[string]*prometheus.Desc // by query id
 }
 
-type metrics struct {
-	// Metrics queries structure assemble from metrics queries yaml files
-	MetricDataQueriesConf *config.MetricDataQueriesConf
-
-	// The prometheus metrics created from MetricDataQueriesConf but without values
-	PrometheusMetricsDesc map[string]*prometheus.Desc
-}
-
-func New(conf *config.All) Metrics {
-	return &metrics{
-		MetricDataQueriesConf: &conf.MetricDataQueriesConf,
-		PrometheusMetricsDesc: createPrometheusMetricsDesc(conf),
+func NewQueries(queries []config.MetricDataQuery) *Queries {
+	descs := make(map[string]*prometheus.Desc, len(queries))
+	for _, q := range queries {
+		descs[q.ID] = newDesc(q)
 	}
+
+	return &Queries{queries: queries, descs: descs}
 }
 
+// GetMetricDataInput returns the request for the data of every query between
+// start and end. The period applies to the queries without their own.
 // https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
 // https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html
-func (m *metrics) GetMetricDataInput(st time.Time, et time.Time, p time.Duration, nt string) *cloudwatch.GetMetricDataInput {
-	dataQry := m.getMetricDataQuery(p)
-
-	mdi := &cloudwatch.GetMetricDataInput{
-		StartTime:         aws.Time(st),
-		EndTime:           aws.Time(et),
-		MetricDataQueries: dataQry,
-		ScanBy:            aws.String(cloudwatch.ScanByTimestampDescending), // Get the fresh data first
+func (q *Queries) GetMetricDataInput(start, end time.Time, period time.Duration) *cloudwatch.GetMetricDataInput {
+	queries := make([]types.MetricDataQuery, 0, len(q.queries))
+	for _, query := range q.queries {
+		queries = append(queries, newMetricDataQuery(query, period))
 	}
 
-	// conditional parameters are added after creation
-	if len(nt) > 0 {
-		mdi.NextToken = aws.String(nt)
+	return &cloudwatch.GetMetricDataInput{
+		StartTime:         aws.Time(start),
+		EndTime:           aws.Time(end),
+		MetricDataQueries: queries,
+		ScanBy:            types.ScanByTimestampDescending, // Get the fresh data first
 	}
-
-	return mdi
 }
 
-// This function is used to transform the structure config.MetricDataQueriesConf which contains
-// the values read from config file metrics.yaml to a cloudwatch.MetricDataQuery structure which is
-// the default structure used to get cloudwatch metrics data
-func (m *metrics) getMetricDataQuery(p time.Duration) []*cloudwatch.MetricDataQuery {
+// Desc returns the Prometheus description of the query with that id.
+func (q *Queries) Desc(id string) (*prometheus.Desc, bool) {
+	desc, ok := q.descs[id]
+	return desc, ok
+}
 
-	var dataQry []*cloudwatch.MetricDataQuery
+// Descs returns the Prometheus description of every query, in the order they
+// were defined.
+func (q *Queries) Descs() []*prometheus.Desc {
+	descs := make([]*prometheus.Desc, 0, len(q.queries))
+	for _, query := range q.queries {
+		descs = append(descs, q.descs[query.ID])
+	}
 
-	for _, m := range m.MetricDataQueriesConf.MetricDataQueries {
+	return descs
+}
 
-		// time.Duration is in nanoseconds, and the CW API need it in seconds
-		period := int64(p / time.Second)
+func newMetricDataQuery(q config.MetricDataQuery, period time.Duration) types.MetricDataQuery {
+	// CloudWatch needs the period in seconds
+	seconds := int32(period / time.Second) //nolint:gosec // G115: 68 years fit
+	if q.MetricStat.Period != 0 {
+		seconds = q.MetricStat.Period
+	}
 
-		// If the metric has set the Period, override global MetricStatPeriod
-		if m.MetricStat.Period != 0 {
-			period = m.MetricStat.Period
-		}
+	var dimensions []types.Dimension
+	for _, d := range q.MetricStat.Metric.Dimensions {
+		dimensions = append(dimensions, types.Dimension{
+			Name:  aws.String(d.Name),
+			Value: aws.String(d.Value),
+		})
+	}
 
-		// Fill the internal struct with dimension
-		var dimQry []*cloudwatch.Dimension
-		for _, dim := range m.MetricStat.Metric.Dimensions {
-			d := &cloudwatch.Dimension{
-				Name:  aws.String(dim.Name),
-				Value: aws.String(dim.Value),
-			}
-			dimQry = append(dimQry, d)
-		}
-
-		metricsQry := &cloudwatch.MetricDataQuery{
-			Id:    aws.String(m.ID),
-			Label: aws.String(camelcase.ToSnake(m.MetricStat.Metric.Namespace) + "_" + camelcase.ToSnake(m.MetricStat.Metric.MetricName) + "_" + camelcase.ToSnake(m.MetricStat.Stat)),
-			MetricStat: &cloudwatch.MetricStat{
-				Metric: &cloudwatch.Metric{
-					Dimensions: dimQry,
-					MetricName: aws.String(m.MetricStat.Metric.MetricName),
-					Namespace:  aws.String(m.MetricStat.Metric.Namespace),
-				},
-				Period: aws.Int64(period),
-				Stat:   aws.String(m.MetricStat.Stat),
+	return types.MetricDataQuery{
+		Id:    aws.String(q.ID),
+		Label: aws.String(metricName(q)),
+		MetricStat: &types.MetricStat{
+			Metric: &types.Metric{
+				Dimensions: dimensions,
+				MetricName: aws.String(q.MetricStat.Metric.MetricName),
+				Namespace:  aws.String(q.MetricStat.Metric.Namespace),
 			},
-			ReturnData: aws.Bool(true), // Return the timestamps and raw data values of this metric.
-		}
-
-		// Conditional field will be filled after
-		if len(m.MetricStat.Unit) > 0 {
-			metricsQry.MetricStat.Unit = aws.String(m.MetricStat.Unit)
-		}
-
-		dataQry = append(dataQry, metricsQry)
+			Period: aws.Int32(seconds),
+			Stat:   aws.String(q.MetricStat.Stat),
+			Unit:   types.StandardUnit(q.MetricStat.Unit), // not sent when empty
+		},
+		ReturnData: aws.Bool(true), // Return the timestamps and raw data values of this metric.
 	}
-	return dataQry
 }
 
-func (m *metrics) GetMetricDesc(id string) *prometheus.Desc {
-	i, ok := m.PrometheusMetricsDesc[id]
-	if !ok {
-		log.Errorf("Metric Description id: %s does not exist", id)
-	}
-	return i
+// metricName returns the name in Prometheus of a CloudWatch metric, e.g.:
+// AWS/EC2, CPUUtilization and Average is aws_ec_2_cpu_utilization_average
+func metricName(q config.MetricDataQuery) string {
+	return camelcase.ToSnake(q.MetricStat.Metric.Namespace) +
+		"_" + camelcase.ToSnake(q.MetricStat.Metric.MetricName) +
+		"_" + camelcase.ToSnake(q.MetricStat.Stat)
 }
 
-func (m *metrics) GetMetricsDesc() map[string]*prometheus.Desc {
-	return m.PrometheusMetricsDesc
-}
-
-// https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
-// Create the prometheus metrics scaffolding without any value
-//   - Id: m1
-//     MetricStat:
-//     Metric:
-//     Namespace: AWS/EC2
-//     MetricName: CPUUtilization            --> AWS/EC2_CPUUtilization_Average{job="aws_cloudwatch_exporter", instance="", AutoScalingGroupName="eks-prod-01-apps-01-asg"} value_from_scrap
-//     Dimensions:                               aws_ec2_cpu_utilization_average{job="aws_cloudwatch_exporter", instance="", auto_scaling_group_name="eks-prod-01-apps-01-asg"} value_from_scrap
-//   - Name: AutoScalingGroupName            aws_cloudwatch_exporter_aws_ec2_cpu_utilization_average{job="aws_cloudwatch_exporter", instance="", auto_scaling_group_name="eks-prod-01-apps-01-asg"} value_from_scrap
-//     Value: eks-prod-01-apps-01-asg
-//     Stat: Average
-func createPrometheusMetricsDesc(conf *config.All) map[string]*prometheus.Desc {
-	mdqc := conf.MetricDataQueriesConf
-	promMetricsDesc := make(map[string]*prometheus.Desc)
-
-	var helpTmpl = "%s represent the AWS CloudWatch Metric: %s --> %s, Dimensions: [%s], Statistic: %s%s%s"
-
-	// for every metric query defined into the yaml files
-	for _, mdq := range mdqc.MetricDataQueries {
-
-		// Add dimensions as prometheus metric labels
-		mcl := make(prometheus.Labels)
-		for _, v := range mdq.MetricStat.Metric.Dimensions {
-			mcl[v.Name] = v.Value
-		}
-
-		// necessary to put dimensions keys in the help query string
-		var dimKeys []string
-		for k := range mcl {
-			dimKeys = append(dimKeys, k)
-		}
-		dimArray := strings.Join(dimKeys, ",")
-
-		var mu, mp string
-		// Unit and Period are conditional and we want to added it to the help query string
-		if len(mdq.MetricStat.Unit) > 0 {
-			mu = ", Unit: " + mdq.MetricStat.Unit
-		}
-		if mdq.MetricStat.Period > 0 {
-			mp = ", Period: " + strconv.FormatInt(mdq.MetricStat.Period, 10) + "s"
-		}
-
-		mn := camelcase.ToSnake(mdq.MetricStat.Metric.Namespace) + "_" + camelcase.ToSnake(mdq.MetricStat.Metric.MetricName) + "_" + camelcase.ToSnake(mdq.MetricStat.Stat)
-		hs := fmt.Sprintf(
-			helpTmpl,
-			mn,
-			mdq.MetricStat.Metric.Namespace,
-			mdq.MetricStat.Metric.MetricName,
-			dimArray,
-			mdq.MetricStat.Stat,
-			mu,
-			mp)
-
-		promMetricsDesc[mdq.ID] = prometheus.NewDesc(mn, hs, nil, mcl)
+// newDesc returns the Prometheus metric of a query, with its dimensions as labels.
+func newDesc(q config.MetricDataQuery) *prometheus.Desc {
+	labels := make(prometheus.Labels)
+	var names []string
+	for _, d := range q.MetricStat.Metric.Dimensions {
+		labels[d.Name] = d.Value
+		names = append(names, d.Name)
 	}
 
-	return promMetricsDesc
+	name := metricName(q)
+	help := fmt.Sprintf("%s represent the AWS CloudWatch Metric: %s --> %s, Dimensions: [%s], Statistic: %s",
+		name, q.MetricStat.Metric.Namespace, q.MetricStat.Metric.MetricName, strings.Join(names, ","), q.MetricStat.Stat)
+	if q.MetricStat.Unit != "" {
+		help += ", Unit: " + q.MetricStat.Unit
+	}
+	if q.MetricStat.Period > 0 {
+		help += fmt.Sprintf(", Period: %ds", q.MetricStat.Period)
+	}
+
+	return prometheus.NewDesc(name, help, nil, labels)
 }
 
-// Return the necessary inputs for function NewGetMetricDataInput
+// TimeRange returns the start and the end, both multiples of the period, of the
+// window of time to request.
 //
-//	points     period        now()
+//	window     period        now
 //	  ↓        ↓→  ←↓         ↓
 //
-// [(startTime)............................(endTime)] → time
+// [(start)............................(end)] → time
+//
+// The start is the period of now minus the window, and the end is in the future:
+//
+//	now   2020-05-10T11:06:25Z with a period of 5m and a window of 10m
+//	start 2020-05-10T10:55:00Z
+//	end   2020-05-10T11:15:00Z
 //
 // https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_MetricStat.html
-// this function calculate the right startTime, endTime and period from a time.Time and string period as a parameter
-// using the p (period as string) and the t (time.Time) this function calculate the startTime and endTime
-// as a multiple of the period.
-// The startTime is the oldest time and multiple of the period
-// The endTime is the newest time (future) and multiple of the period
-// The period is a time.Duration representation of the p string passed as function arg
-func GetTimeStamps(t time.Time, p string, tg string) (startTime time.Time, endTime time.Time, period time.Duration) {
-
-	period, err := time.ParseDuration(p)
-	if err != nil {
-		log.Errorf("Error converting period: %v, %v", p, err)
-	}
-	timeGap, err := time.ParseDuration(tg)
-	if err != nil {
-		log.Errorf("Error converting time gap: %v, %v", tg, err)
-	}
-
-	//        now()                      truncate
-	// 2020-05-10T11:06:25Z    ->   2020-05-10T11:05:00Z    -> +period (endTime)    2020-05-10T11:10:00Z
-	//                                                      -> -timeGap (startTime) 2020-05-10T10:55:00Z
-	endTime = t.Truncate(period).Add(period * 2)
-	startTime = t.Truncate(period).Add(-timeGap)
-	return
+func TimeRange(now time.Time, period, window time.Duration) (start, end time.Time) {
+	current := now.Truncate(period)
+	return current.Add(-window), current.Add(2 * period)
 }

@@ -19,11 +19,6 @@ linters:
         - -QF1008
   exclusions:
     rules:
-      # aws-sdk-go v1 is out of support. Remove this rule together with the
-      # migration to aws-sdk-go-v2.
-      - linters: [staticcheck]
-        text: "SA1019: github.com/aws/aws-sdk-go/"
-      # The AWS documentation's example keys.
+      # The tests have example credentials, and requests to their own servers
       - path: _test\.go
         linters: [gosec]
-        text: G101
