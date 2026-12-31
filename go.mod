@@ -1,6 +1,6 @@
 module github.com/slashdevops/aws_cloudwatch_exporter
 
-go 1.22.4
+go 1.25.0
 
 require (
 	github.com/aws/aws-sdk-go v1.53.20
@@ -35,7 +35,7 @@ require (
 	go.uber.org/multierr v1.11.0 // indirect
 	golang.org/x/exp v0.0.0-20240604190554-fc45aab8b7f8 // indirect
 	golang.org/x/sys v0.21.0 // indirect
-	golang.org/x/text v0.16.0 // indirect
+	golang.org/x/text v0.39.0 // indirect
 	google.golang.org/protobuf v1.34.0 // indirect
 	gopkg.in/ini.v1 v1.67.0 // indirect
 )
