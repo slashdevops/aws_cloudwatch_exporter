@@ -60,7 +60,7 @@ docker run --rm \
     -v ~/.aws:/home/nobody/.aws:ro \
     -e "AWS_SDK_LOAD_CONFIG=true" \
     -e "AWS_PROFILE=slashdevops" \
-    slashdevops/aws-cloudwatch-exporter-linux-amd64:develop metrics get --metricsFiles /home/nobody/m1.yaml --outFile /home/nobody/tmp/out.yaml
+    slashdevops/aws-cloudwatch-exporter:latest metrics get --metricsFiles /home/nobody/m1.yaml --outFile /home/nobody/tmp/out.yaml
 ```
 
 Check the result
@@ -83,7 +83,14 @@ AWS_PROFILE="slashdevops" \
 
 ## Development / Contributing
 
-WIP
+Requires Go (the version in [go.mod](go.mod)) and make; [podman](https://podman.io/) only for the container images.
+
+```bash
+make help   # list every target
+make        # clean, lint, test and build into ./build
+```
+
+More information at [build.md](docs/build.md) and [release.md](docs/release.md)
 
 ## License
 

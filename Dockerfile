@@ -13,10 +13,12 @@ LABEL maintainer="Christian González Di Antonio <christian@slashdevops.com>" \
 
 ARG ARCH="amd64"
 ARG OS="linux"
-COPY .build/${OS}-${ARCH}/aws_cloudwatch_exporter  /bin/aws_cloudwatch_exporter
+COPY --chmod=755 dist/aws_cloudwatch_exporter-${OS}-${ARCH} /bin/aws_cloudwatch_exporter
 
 ARG PORT="9690"
 EXPOSE  ${PORT}
+# HEALTHCHECK is evaluated at run time, where a build argument no longer exists
+ENV PORT="${PORT}"
 
 RUN mkdir -p /home/nobody/.aws && chown -R nobody:nobody /home/nobody
 ENV HOME="/home/nobody"

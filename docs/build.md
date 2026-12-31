@@ -1,27 +1,40 @@
 # How to build
 
+`make help` lists every target. Add `MAKE_DEBUG=true` to see the output of each command.
 
-## Test 
-```yaml
-make promu
-make
-git diff --exit-code
-rm -v aws_cloudwatch_exporter
+## Lint, test and build
+
+```bash
+make            # clean, lint, test and build into ./build
+make test       # only the tests
+make vulncheck  # look for known vulnerabilities
 ```
 
-## Build 
-```yaml
-make promu
-promu crossbuild -v
+## Update the dependencies
+
+```bash
+make go-mod-update
 ```
 
-## Publish 
-```yaml
-make promu
-promu crossbuild -v
-make docker DOCKER_REPO=docker.io/slashdevops
-docker images
-# docker login -u $DOCKER_LOGIN -p $DOCKER_PASSWORD hub.docker.com
-make docker-publish DOCKER_REPO=docker.io/slashdevops
-make docker-manifest DOCKER_REPO=docker.io/slashdevops
+## Build for every platform
+
+```bash
+make build-dist      # binaries into ./dist
+make build-dist-zip  # zip files and checksums into ./dist/assets
+```
+
+`GO_OS` and `GO_ARCH` select the platforms, e.g.: `make build-dist GO_OS=linux GO_ARCH=arm64`
+
+## Container images
+
+These targets need [podman](https://podman.io/)
+
+```bash
+make build-dist
+make container-build
+
+export REPOSITORY_REGISTRY_USERNAME=...
+export REPOSITORY_REGISTRY_TOKEN=...
+make container-login
+make container-publish
 ```
