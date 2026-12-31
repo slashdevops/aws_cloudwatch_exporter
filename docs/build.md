@@ -10,6 +10,15 @@ make test       # only the tests
 make vulncheck  # look for known vulnerabilities
 ```
 
+## 🧹 Modernize and align the code
+
+```bash
+make go-fix           # modernize the code to the Go version of go.mod
+make go-betteralign   # order the struct fields to use less memory
+```
+
+`make` checks both, and so do the pull requests.
+
 ## ⬆️ Update the dependencies
 
 ```bash

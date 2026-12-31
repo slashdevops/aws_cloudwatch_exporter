@@ -102,13 +102,24 @@ Add it to `NewHandler`, in `internal/web/web.go`, and a case to its test.
 |---|---|---|
 | 💬 | Commit messages | The title and the commits follow [Conventional Commits](https://www.conventionalcommits.org/) |
 | 🧪 | Test | On Linux and Windows |
-| 🔎 | Checks | Linters, vulnerabilities, format, and the build of every binary and image |
-| 🛡️ | CodeQL | Security analysis |
+| 🔨 | Lint and build | Linters, vulnerabilities, format, `go fix`, struct alignment, and the build of every binary and image |
+| 🔎 | Checks | The result of the ones above |
+| 🛡️ | CodeQL | Security analysis, only when the Go code or the workflows change |
+
+The type of the commits and of the title decides what runs:
+
+| Type | What runs |
+|---|---|
+| `docs`, `chore`, `ci`, `style` | 🪶 Only the commit messages |
+| `feat`, `fix`, `perf`, `refactor`, `revert`, `build`, `test`, or any type with `!` | 🏋️ Everything |
+
+If one commit is of the second group, everything runs. ⚠️ So do not use `chore` for a change in the code or in the
+dependencies: nothing would test it. For the dependencies, use `build(deps)`.
 
 🍎 The tests on macOS run only by hand, because its machines are not always available:
 `gh workflow run macos.yml --ref <branch>`.
 
-The first three are required to merge. After that, the [release](release.md) is automatic.
+`Commit messages` and `Checks` are required to merge. After that, the [release](release.md) is automatic.
 
 ## 📐 Style
 

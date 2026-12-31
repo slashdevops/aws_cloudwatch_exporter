@@ -17,10 +17,15 @@ defaults:
   run:
     shell: bash
 
+# The type of the commits decides what runs. With only docs, chore, ci and style,
+# "Commit messages" and "Checks" are enough. The other types change the program,
+# so they need the tests and the build.
 jobs:
   commits:
     name: Commit messages
     runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.commits.outputs.code }}
     steps:
       - name: Check out code
         uses: actions/checkout@v7
@@ -31,13 +36,16 @@ jobs:
       # The release takes the version from them. The title becomes the commit
       # message when the pull request is squashed.
       - name: Check the title and the commits
+        id: commits
         env:
           TITLE: ${{ github.event.pull_request.title }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           pattern='^((build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([^)]+\))?!?: .+|Revert ".+)'
+          minimal='^(docs|chore|ci|style)(\([^)]+\))?: '
           failed=0
+          code=false
           while IFS= read -r subject; do
             if [[ "$subject" =~ $pattern ]]; then
               printf '✅ %s\n' "$subject"
@@ -45,6 +53,7 @@ jobs:
               printf '❌ %s\n' "$subject"
               failed=1
             fi
+            [[ "$subject" =~ $minimal ]] || code=true
           done < <(printf '%s\n' "$TITLE"; git log --no-merges --format=%s "$BASE..$HEAD")
 
           if [[ $failed -ne 0 ]]; then
@@ -52,8 +61,13 @@ jobs:
             exit 1
           fi
 
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "**Tests and build:** $code" >> "$GITHUB_STEP_SUMMARY"
+
   test:
     name: Test (${{ matrix.os }})
+    needs: commits
+    if: needs.commits.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -77,8 +91,10 @@ jobs:
       - name: Smoke test
         run: go run . version --extended
 
-  checks:
-    name: Checks
+  build:
+    name: Lint and build
+    needs: commits
+    if: needs.commits.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
@@ -121,3 +137,20 @@ jobs:
 
       - name: Build container images
         run: make container-build
+
+  # A skipped matrix does not report its jobs, so main cannot require them. This
+  # job always reports.
+  checks:
+    name: Checks
+    needs: [commits, test, build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the result of the other jobs
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do
+            [[ "$result" == success || "$result" == skipped ]] || exit 1
+          done
