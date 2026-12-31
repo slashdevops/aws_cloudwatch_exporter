@@ -1,12 +1,29 @@
-run:
-  deadline: 5m
-
+version: "2"
 linters:
+  # On top of the default set: errcheck, govet, ineffassign, staticcheck, unused
+  # https://golangci-lint.run/docs/linters/
   enable:
-    - staticcheck
-
-issues:
-  exclude-rules:
-    - path: _test.go
-      linters:
-        - errcheck
+    - gosec
+  settings:
+    staticcheck:
+      checks:
+        - all
+        - -ST1000
+        - -ST1003
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+        # Naming the embedded struct (c.Server.Port, c.Application.Name) is how
+        # this code says which part of the configuration a value comes from.
+        - -QF1008
+  exclusions:
+    rules:
+      # aws-sdk-go v1 is out of support. Remove this rule together with the
+      # migration to aws-sdk-go-v2.
+      - linters: [staticcheck]
+        text: "SA1019: github.com/aws/aws-sdk-go/"
+      # The AWS documentation's example keys.
+      - path: _test\.go
+        linters: [gosec]
+        text: G101

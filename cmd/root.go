@@ -18,12 +18,11 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/imdario/mergo"
+	"dario.cat/mergo"
 	"github.com/prometheus/common/version"
 	"github.com/sirupsen/logrus"
 	"github.com/slashdevops/aws_cloudwatch_exporter/internal/config"
@@ -113,6 +112,7 @@ func initConfig() {
 	conf.Application.HealthPath = appHealthPath
 	conf.Application.Version = version.Version
 	conf.Application.Revision = version.Revision
+	conf.Application.Branch = version.Branch
 	conf.Application.GoVersion = version.GoVersion
 	conf.Application.BuildUser = version.BuildUser
 	conf.Application.BuildDate = version.BuildDate
@@ -199,7 +199,7 @@ func MergeMetricsFiles(files []string) map[string]interface{} {
 		log.Debugf("File type: %s", fileExt)
 
 		var override map[string]interface{}
-		bs, err := ioutil.ReadFile(file)
+		bs, err := os.ReadFile(file) //nolint:gosec // G304: the path comes from the operator's own flags
 		if err != nil {
 			log.Errorf("Error processing file: %s, %s", file, err.Error())
 			continue

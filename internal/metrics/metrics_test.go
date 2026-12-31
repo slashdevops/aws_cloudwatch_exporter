@@ -118,6 +118,21 @@ func Test_metrics_GetMetricDataInput(t *testing.T) {
 	}
 }
 
+func Test_metrics_GetMetricDataInput_PeriodOverride(t *testing.T) {
+	c := config.MetricDataQueriesConf{MetricDataQueries: make([]config.MetricDataQuery, 3)}
+	c.MetricDataQueries[1].MetricStat.Period = 60
+
+	m := &metrics{MetricDataQueriesConf: &c}
+	got := m.GetMetricDataInput(time.Time{}, time.Time{}, 5*time.Minute, "")
+
+	// The override belongs to its own metric, not to the ones after it
+	for i, want := range []int64{300, 60, 300} {
+		if p := aws.Int64Value(got.MetricDataQueries[i].MetricStat.Period); p != want {
+			t.Errorf("query %d: got period %d, want %d", i, p, want)
+		}
+	}
+}
+
 func Test_GetTimeStamps(t *testing.T) {
 	type args struct {
 		now time.Time

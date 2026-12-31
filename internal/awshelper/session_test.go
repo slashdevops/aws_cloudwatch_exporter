@@ -19,210 +19,126 @@ package awshelper
 
 import (
 	"os"
+	"strings"
 	"testing"
 
-	log "github.com/sirupsen/logrus"
+	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/credentials"
 )
 
-func TestNewSessionWithEnvVars(t *testing.T) {
+const (
+	exampleAccessKeyID     = "AKIAIOSFODNN7EXAMPLE"
+	exampleSecretAccessKey = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+)
 
+// unsetAWSEnv removes every AWS_* variable for the duration of the test, so the
+// result depends neither on the developer's environment nor on other tests.
+func unsetAWSEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		key, value, _ := strings.Cut(kv, "=")
+		if !strings.HasPrefix(key, "AWS_") {
+			continue
+		}
+		t.Setenv(key, value) // restores the original value when the test ends
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestNewSession(t *testing.T) {
+	// Every case sets AWS_SHARED_CREDENTIALS_FILE and AWS_CONFIG_FILE, otherwise
+	// the SDK reads the developer's own files in ~/.aws
 	testCases := []struct {
-		Name        string
-		Description string
-		EnvVars     map[string]string
-		Expected    map[string]string
+		name       string
+		envVars    map[string]string
+		want       credentials.Value
+		wantRegion string
 	}{
 		{
-			Name:        "UsingEnvVarsBasicAndToken",
-			Description: "Using AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN Env Vars",
-			EnvVars: map[string]string{
-				"AWS_SHARED_CREDENTIALS_FILE": "/tmp/nothing", // This is very important to avoid the use of your own credentials file ~.aws/credentials
-				"AWS_CONFIG_FILE":             "/tmp/nothing", // This is very important to avoid the use of your own config file ~.aws/config
-				"AWS_ACCESS_KEY_ID":           "AKIAIOSFODNN7EXAMPLE",
-				"AWS_SECRET_ACCESS_KEY":       "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-				"AWS_REGION":                  "eu-west-1",
+			name: "EnvVars",
+			envVars: map[string]string{
+				"AWS_SHARED_CREDENTIALS_FILE": "testdata/nothing",
+				"AWS_CONFIG_FILE":             "testdata/nothing",
+				"AWS_ACCESS_KEY_ID":           exampleAccessKeyID,
+				"AWS_SECRET_ACCESS_KEY":       exampleSecretAccessKey,
 				"AWS_SESSION_TOKEN":           "TheToken",
-			},
-			Expected: map[string]string{
-				"AWS_ACCESS_KEY_ID":     "AKIAIOSFODNN7EXAMPLE",
-				"AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-				"AWS_REGION":            "eu-west-1",
-				"AWS_SESSION_TOKEN":     "TheToken",
-			},
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.Name, func(t *testing.T) {
-			// Using the same logger of the package aws
-			log.Debug(tc.Description)
-
-			// Set the Environment Variables if exist
-			for key, value := range tc.EnvVars {
-				log.Debugf("Setting Env Var: %s", key)
-				os.Setenv(key, value)
-			}
-
-			// Create the session with the arguments
-			s := NewSession()
-
-			// Get the result credentials and error
-			c, err := s.Config.Credentials.Get()
-			if err != nil {
-				t.Errorf("The session creation fail with error: %s", err)
-			}
-
-			if tc.Expected["AWS_REGION"] != *s.Config.Region {
-				t.Errorf("\n\t Gotten: %s \n\t Expected: %s", *s.Config.Region, tc.Expected["AWS_REGION"])
-			}
-
-			if tc.Expected["AWS_ACCESS_KEY_ID"] != c.AccessKeyID {
-				t.Errorf("\n\t Gotten: %s \n\t Expected: %s", c.AccessKeyID, tc.Expected["AWS_ACCESS_KEY_ID"])
-			}
-
-			if tc.Expected["AWS_SECRET_ACCESS_KEY"] != c.SecretAccessKey {
-				t.Errorf("\n\t Gotten: %s \n\t Expected: %s", c.SecretAccessKey, tc.Expected["AWS_SECRET_ACCESS_KEY"])
-			}
-
-			if tc.Expected["AWS_SESSION_TOKEN"] != c.SessionToken {
-				t.Errorf("\n\t Gotten: %s \n\t Expected: %s", c.SessionToken, tc.Expected["AWS_SESSION_TOKEN"])
-			}
-		})
-	}
-}
-
-func TestNewSessionWithFiles(t *testing.T) {
-
-	testCases := []struct {
-		Name        string
-		Description string
-		EnvVars     map[string]string
-		Expected    map[string]string
-	}{
-		{
-			Name:        "UsingProfileAndConfigStateFile",
-			Description: "Using ",
-			EnvVars: map[string]string{
-				"AWS_SDK_LOAD_CONFIG":         "true",
-				"AWS_SHARED_CREDENTIALS_FILE": "testdata/default/credentials", // This is very important to avoid the use of your own credentials file ~.aws/credentials
-			},
-			Expected: map[string]string{
-				"AWS_ACCESS_KEY_ID":           "AKIAIOSFODNN7EXAMPLE",
-				"AWS_SECRET_ACCESS_KEY":       "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
 				"AWS_REGION":                  "eu-west-1",
-				"AWS_SHARED_CREDENTIALS_FILE": "EnvConfigCredentials",
 			},
+			want: credentials.Value{
+				AccessKeyID:     exampleAccessKeyID,
+				SecretAccessKey: exampleSecretAccessKey,
+				SessionToken:    "TheToken",
+				ProviderName:    "EnvConfigCredentials",
+			},
+			wantRegion: "eu-west-1",
 		},
 		{
-			Name:        "UsingProfileAndConfigFile",
-			Description: "Using ",
-			EnvVars: map[string]string{
-				"AWS_SHARED_CREDENTIALS_FILE": "testdata/case1/credentials", // This is very important to avoid the use of your own credentials file ~.aws/credentials
-				"AWS_CONFIG_FILE":             "testdata/case1/config",      // This is very important to avoid the use of your own credentials file ~.aws/credentials
+			name: "FilesDefaultProfile",
+			envVars: map[string]string{
+				"AWS_SHARED_CREDENTIALS_FILE": "testdata/default/credentials",
+				"AWS_CONFIG_FILE":             "testdata/default/config",
 			},
-			Expected: map[string]string{
-				"AWS_ACCESS_KEY_ID":           "AKIAIOSFODNN7EXAMPLE",
-				"AWS_SECRET_ACCESS_KEY":       "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-				"AWS_REGION":                  "eu-west-1",
-				"AWS_SHARED_CREDENTIALS_FILE": "EnvConfigCredentials",
+			want: credentials.Value{
+				AccessKeyID:     exampleAccessKeyID,
+				SecretAccessKey: exampleSecretAccessKey,
+				SessionToken:    "DefaultToken",
+				ProviderName:    "SharedConfigCredentials: testdata/default/credentials",
 			},
+			wantRegion: "eu-west-1",
+		},
+		{
+			name: "FilesNamedProfile",
+			envVars: map[string]string{
+				"AWS_SHARED_CREDENTIALS_FILE": "testdata/case1/credentials",
+				"AWS_CONFIG_FILE":             "testdata/case1/config",
+				"AWS_PROFILE":                 "case1",
+			},
+			want: credentials.Value{
+				AccessKeyID:     exampleAccessKeyID,
+				SecretAccessKey: exampleSecretAccessKey,
+				ProviderName:    "SharedConfigCredentials: testdata/case1/credentials",
+			},
+			wantRegion: "us-west-1",
+		},
+		{
+			name: "EnvVarsOverrideFiles",
+			envVars: map[string]string{
+				"AWS_SHARED_CREDENTIALS_FILE": "testdata/default/credentials",
+				"AWS_CONFIG_FILE":             "testdata/default/config",
+				"AWS_ACCESS_KEY_ID":           exampleAccessKeyID,
+				"AWS_SECRET_ACCESS_KEY":       exampleSecretAccessKey,
+				"AWS_SESSION_TOKEN":           "EnvToken",
+			},
+			want: credentials.Value{
+				AccessKeyID:     exampleAccessKeyID,
+				SecretAccessKey: exampleSecretAccessKey,
+				SessionToken:    "EnvToken",
+				ProviderName:    "EnvConfigCredentials",
+			},
+			wantRegion: "eu-west-1",
 		},
 	}
 
 	for _, tc := range testCases {
-		t.Run(tc.Name, func(t *testing.T) {
-			// Using the same logger of the package aws
-			log.Debug(tc.Description)
-
-			// Set the Environment Variables if exist
-			for key, value := range tc.EnvVars {
-				log.Debugf("Setting Env Var: %s", key)
-				os.Setenv(key, value)
+		t.Run(tc.name, func(t *testing.T) {
+			unsetAWSEnv(t)
+			for key, value := range tc.envVars {
+				t.Setenv(key, value)
 			}
 
-			// Create the session with the arguments
 			s := NewSession()
 
-			// Get the result credentials and error
-			c, err := s.Config.Credentials.Get()
+			got, err := s.Config.Credentials.Get()
 			if err != nil {
-				t.Errorf("The session creation fail with error: %s", err)
+				t.Fatalf("getting the session credentials: %s", err)
 			}
-
-			if tc.Expected["AWS_REGION"] != *s.Config.Region {
-				t.Errorf("\n\t Gotten: %s \n\t Expected: %s", *s.Config.Region, tc.Expected["AWS_REGION"])
+			if got != tc.want {
+				t.Errorf("credentials:\n got: %+v\nwant: %+v", got, tc.want)
 			}
-
-			if tc.Expected["AWS_ACCESS_KEY_ID"] != c.AccessKeyID {
-				t.Errorf("\n\t Gotten: %s \n\t Expected: %s", c.AccessKeyID, tc.Expected["AWS_ACCESS_KEY_ID"])
-			}
-
-			if tc.Expected["AWS_SECRET_ACCESS_KEY"] != c.SecretAccessKey {
-				t.Errorf("\n\t Gotten: %s \n\t Expected: %s", c.SecretAccessKey, tc.Expected["AWS_SECRET_ACCESS_KEY"])
-			}
-
-			if tc.Expected["AWS_SHARED_CREDENTIALS_FILE"] != c.ProviderName {
-				t.Errorf("\n\t Gotten: %s \n\t Expected: %s", c.ProviderName, tc.Expected["AWS_SHARED_CREDENTIALS_FILE"])
-			}
-
-		})
-	}
-}
-
-func TestNewSessionWithConfigAndEnvVars(t *testing.T) {
-
-	testCases := []struct {
-		Name        string
-		Description string
-		EnvVars     map[string]string
-		Expected    map[string]string
-	}{
-		{
-			Name:        "UsingConfig",
-			Description: "Using ",
-			EnvVars: map[string]string{
-				"AWS_ACCESS_KEY_ID":     "AKIAIOSFODNN7EXAMPLE",
-				"AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-				"AWS_SESSION_TOKEN":     "ConfigToken",
-			},
-			Expected: map[string]string{
-				"AWS_ACCESS_KEY_ID":     "AKIAIOSFODNN7EXAMPLE",
-				"AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-				"AWS_SESSION_TOKEN":     "ConfigToken",
-			},
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.Name, func(t *testing.T) {
-			// Using the same logger of the package aws
-			log.Debug(tc.Description)
-
-			// Set the Environment Variables if exist
-			for key, value := range tc.EnvVars {
-				log.Debugf("Setting Env Var: %s", key)
-				os.Setenv(key, value)
-			}
-
-			// Create the session with the arguments
-			s := NewSession()
-
-			// Get the result credentials and error
-			c, err := s.Config.Credentials.Get()
-			if err != nil {
-				t.Errorf("The session creation fail with error: %s", err)
-			}
-
-			if tc.Expected["AWS_ACCESS_KEY_ID"] != c.AccessKeyID {
-				t.Errorf("\n\t Gotten: %s \n\t Expected: %s", c.AccessKeyID, tc.Expected["AWS_ACCESS_KEY_ID"])
-			}
-
-			if tc.Expected["AWS_SECRET_ACCESS_KEY"] != c.SecretAccessKey {
-				t.Errorf("\n\t Gotten: %s \n\t Expected: %s", c.SecretAccessKey, tc.Expected["AWS_SECRET_ACCESS_KEY"])
-			}
-
-			if tc.Expected["AWS_SESSION_TOKEN"] != c.SessionToken {
-				t.Errorf("\n\t Gotten: %s \n\t Expected: %s", c.SessionToken, tc.Expected["AWS_SESSION_TOKEN"])
+			if region := aws.StringValue(s.Config.Region); region != tc.wantRegion {
+				t.Errorf("region: got %q, want %q", region, tc.wantRegion)
 			}
 		})
 	}

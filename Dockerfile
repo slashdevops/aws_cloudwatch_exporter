@@ -1,5 +1,11 @@
 ARG ARCH="amd64"
 ARG OS="linux"
+
+# Runs in the architecture of the machine that builds. The final image has no RUN,
+# so building it for another architecture does not need emulation.
+FROM --platform=${BUILDPLATFORM} quay.io/prometheus/busybox:latest AS home
+RUN mkdir -p /tmp/home/nobody/.aws
+
 FROM quay.io/prometheus/busybox-${OS}-${ARCH}:latest
 
 LABEL maintainer="Christian González Di Antonio <christian@slashdevops.com>" \
@@ -13,12 +19,15 @@ LABEL maintainer="Christian González Di Antonio <christian@slashdevops.com>" \
 
 ARG ARCH="amd64"
 ARG OS="linux"
-COPY .build/${OS}-${ARCH}/aws_cloudwatch_exporter  /bin/aws_cloudwatch_exporter
+COPY --chmod=755 dist/aws_cloudwatch_exporter-${OS}-${ARCH} /bin/aws_cloudwatch_exporter
 
 ARG PORT="9690"
 EXPOSE  ${PORT}
+# HEALTHCHECK is evaluated at run time, where a build argument no longer exists
+ENV PORT="${PORT}"
 
-RUN mkdir -p /home/nobody/.aws && chown -R nobody:nobody /home/nobody
+# 65534 is nobody
+COPY --from=home --chown=65534:65534 /tmp/home/ /home/
 ENV HOME="/home/nobody"
 USER nobody
 
