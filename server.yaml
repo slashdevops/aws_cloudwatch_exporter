@@ -2,7 +2,7 @@ server:
   address: "127.0.0.1"
   port: 9690
   readTimeout: 2s
-  writeTimeout: 5s
+  writeTimeout: 30s
   idleTimeout: 60s
   ReadHeaderTimeout: 5s
   shutdownTimeout: 30s

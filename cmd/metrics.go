@@ -61,6 +61,11 @@ defined into the metrics queries files.`,
 				return err
 			}
 
+			queries, err := metrics.NewQueries(conf.MetricDataQueries)
+			if err != nil {
+				return err
+			}
+
 			api, err := a.NewMetricDataAPI(cmd.Context(), logger)
 			if err != nil {
 				return err
@@ -69,7 +74,7 @@ defined into the metrics queries files.`,
 			start, end := metrics.TimeRange(a.Now(), conf.MetricStatPeriod, conf.MetricTimeWindow)
 			logger.Debug("getting metrics", "start", start, "end", end, "period", conf.MetricStatPeriod)
 
-			input := metrics.NewQueries(conf.MetricDataQueries).GetMetricDataInput(start, end, conf.MetricStatPeriod)
+			input := queries.GetMetricDataInput(start, end, conf.MetricStatPeriod)
 			data, err := metrics.Fetch(cmd.Context(), api, input)
 			if err != nil {
 				return fmt.Errorf("getting metrics: %w", err)
@@ -115,7 +120,12 @@ into prometheus format, will be the exactly information you will see as a metric
 				return err
 			}
 
-			for _, desc := range metrics.NewQueries(conf.MetricDataQueries).Descs() {
+			queries, err := metrics.NewQueries(conf.MetricDataQueries)
+			if err != nil {
+				return err
+			}
+
+			for _, desc := range queries.Descs() {
 				if _, err := fmt.Fprintln(cmd.OutOrStdout(), desc); err != nil {
 					return err
 				}

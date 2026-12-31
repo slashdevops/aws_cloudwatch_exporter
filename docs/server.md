@@ -7,7 +7,7 @@ server:                               # This is related to the http service conf
   address: "127.0.0.1"                # Type: string, IP Address in the host where you want the service listen 
   port: 9690                          # Type: int, Port in the host where you want the service listen
   readTimeout: 2s                     # Type: time.Duration, ReadTimeout is the maximum duration for reading the entire request, including the body. see: https://golang.org/pkg/net/http/
-  writeTimeout: 5s                    # Type: time.Duration, WriteTimeout is the maximum duration before timing out writes of the response. see: https://golang.org/pkg/net/http/ 
+  writeTimeout: 30s                   # Type: time.Duration, WriteTimeout is the maximum duration before timing out writes of the response. AWS CloudWatch has 90% of it to answer, then the scrape fails. The scrape_timeout of Prometheus should not be shorter. see: https://golang.org/pkg/net/http/ 
   idleTimeout: 60s                    # Type: time.Duration, IdleTimeout is the maximum amount of time to wait for the next request when keep-alives are enabled. see: https://golang.org/pkg/net/http/
   ReadHeaderTimeout: 5s               # Type: time.Duration, ReadHeaderTimeout is the amount of time allowed to read request headers. see: https://golang.org/pkg/net/http/
   shutdownTimeout: 30s                # Type: time.Duration, The time you want to wait until connections established finish before shutdown the server

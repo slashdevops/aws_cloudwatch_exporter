@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -117,6 +118,8 @@ func (c *All) Validate() error {
 		errs = append(errs, fmt.Errorf("there are %d metrics queries, the limit is %d", n, MaxMetricDataQueries))
 	}
 
+	errs = append(errs, validateQueries(c.MetricDataQueries)...)
+
 	if c.MetricStatPeriod < time.Second {
 		errs = append(errs, fmt.Errorf("metricStatPeriod is %s, the minimum is 1s", c.MetricStatPeriod))
 	}
@@ -125,6 +128,43 @@ func (c *All) Validate() error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// queryID is the format AWS requires.
+// https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_MetricDataQuery.html
+var queryID = regexp.MustCompile(`^[a-z][a-zA-Z0-9_]*$`)
+
+func validateQueries(queries []MetricDataQuery) []error {
+	var errs []error
+	seen := make(map[string]bool, len(queries))
+
+	for i, q := range queries {
+		name := fmt.Sprintf("metrics query %d (Id: %q)", i+1, q.ID)
+
+		if !queryID.MatchString(q.ID) {
+			errs = append(errs, fmt.Errorf("%s: the Id must start with a lowercase letter, and have only letters, numbers and _", name))
+		}
+		if seen[q.ID] {
+			errs = append(errs, fmt.Errorf("%s: the Id is repeated", name))
+		}
+		seen[q.ID] = true
+
+		if q.Expression != "" {
+			errs = append(errs, fmt.Errorf("%s: Expression is not supported, only MetricStat", name))
+			continue
+		}
+		for _, field := range []struct{ name, value string }{
+			{"Metric.Namespace", q.MetricStat.Metric.Namespace},
+			{"Metric.MetricName", q.MetricStat.Metric.MetricName},
+			{"Stat", q.MetricStat.Stat},
+		} {
+			if field.value == "" {
+				errs = append(errs, fmt.Errorf("%s: MetricStat.%s is missing", name, field.name))
+			}
+		}
+	}
+
+	return errs
 }
 
 // loadQueries returns the queries of all the files, in order.

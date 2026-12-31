@@ -68,6 +68,19 @@ Check the result
 cat /tmp/out.yaml
 ```
 
+Start the server. Inside a container it has to listen on all the addresses, the default is only `127.0.0.1`
+
+```bash
+docker run --rm \
+    -p 9690:9690 \
+    -v ~/tmp/queries/m1.yaml:/home/nobody/m1.yaml:ro \
+    -v ~/.aws:/home/nobody/.aws:ro \
+    -e "AWS_PROFILE=slashdevops" \
+    slashdevops/aws-cloudwatch-exporter:latest server start --address 0.0.0.0 --metricsFiles /home/nobody/m1.yaml
+```
+
+The metrics are in http://localhost:9690/metrics
+
 #### Binary
 
 If you download the binary from releases

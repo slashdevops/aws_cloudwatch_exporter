@@ -164,7 +164,7 @@ metricdataresults:
 		{
 			name: "display",
 			args: []string{"metrics", "display", "--metricsFiles", file},
-			want: `Desc{fqName: "aws_ec_2_cpu_utilization_average", help: "aws_ec_2_cpu_utilization_average represent the AWS CloudWatch Metric: AWS/EC2 --> CPUUtilization, Dimensions: [], Statistic: Average", unit: "", constLabels: {}, variableLabels: {}}
+			want: `Desc{fqName: "aws_ec_2_cpu_utilization_average", help: "aws_ec_2_cpu_utilization_average represent the AWS CloudWatch Metric: AWS/EC2 --> CPUUtilization, Statistic: Average", unit: "", constLabels: {}, variableLabels: {}}
 `,
 		},
 		{
@@ -223,6 +223,33 @@ func TestServers(t *testing.T) {
 				t.Error("the credentials are in the log")
 			}
 		})
+	}
+}
+
+// Prometheus has to know that the scrape failed when CloudWatch does not answer.
+func TestServerSlowCloudWatch(t *testing.T) {
+	slow := mockGetMetricDataAPI(func(ctx context.Context, _ *cloudwatch.GetMetricDataInput, _ ...func(*cloudwatch.Options)) (*cloudwatch.GetMetricDataOutput, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+
+	var log syncBuffer
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- execute(ctx, slow, io.Discard, &log, "server", "start", "--port", "0", "--writeTimeout", "2s",
+			"--serverFile", "missing.yaml", "--metricsFiles", metricsFile(t))
+	}()
+
+	if body := get(t, "http://"+address(t, &log)+"/metrics"); !strings.Contains(body, "aws_cloudwatch_exporter_up 0") {
+		t.Errorf("got metrics:\n%s", body)
+	}
+
+	stop()
+	if err := <-stopped; err != nil {
+		t.Errorf("stopping: %v", err)
 	}
 }
 

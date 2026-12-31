@@ -88,6 +88,9 @@ type MetricDataQueriesConf struct {
 }
 
 type MetricDataQuery struct {
+	// Expression is here only to reject it, see All.Validate
+	Expression string `mapstructure:"Expression" json:"Expression,omitempty" yaml:"Expression,omitempty"`
+
 	ID         string `mapstructure:"Id" json:"Id" yaml:"Id"`
 	MetricStat struct {
 		Metric struct {
