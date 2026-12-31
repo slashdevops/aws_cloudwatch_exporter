@@ -1,0 +1,8 @@
+{
+  "name": "release-tooling",
+  "description": "Pins semantic-release for the release workflow",
+  "private": true,
+  "dependencies": {
+    "semantic-release": "26.0.3"
+  }
+}

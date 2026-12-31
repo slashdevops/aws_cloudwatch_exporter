@@ -1,24 +1,35 @@
-name: Release workflow
+name: Release
 
+# Every push to main:
+#   1. semantic-release reads the commits since the last tag. When they ask for a
+#      release it creates the tag and a draft release, otherwise the run ends.
+#   2. The binaries and the container images are built from the tag.
+#   3. The draft gets the binaries and is published.
+#
+# It is all in one workflow because a tag created with GITHUB_TOKEN does not
+# start another one. If a job fails, "Re-run failed jobs" continues the release.
 on:
   push:
-    tags:
-      - v[0-9]+.[0-9]+.[0-9]+
+    branches:
+      - main
 
 permissions:
   contents: read
 
-env:
-  # Read by the Makefile
-  GIT_VERSION: ${{ github.ref_name }}
-  GIT_BRANCH: ${{ github.ref_name }}
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  build:
-    name: Build
+  test:
+    name: Test
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Check out code
         uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -34,27 +45,96 @@ jobs:
       - name: Test
         run: make test
 
+  version:
+    name: Version
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and the release
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Install semantic-release
+        run: npm ci --ignore-scripts --prefix .github/semantic-release
+
+      - name: Create the tag and the draft release
+        id: release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          .github/semantic-release/node_modules/.bin/semantic-release
+
+          # The tag this run has created, if any
+          tag=$(git tag --points-at HEAD --list 'v*' --sort=-v:refname | head -n 1)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "**Release:** ${tag:-no commit asks for one}" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build
+    needs: version
+    if: needs.version.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # attest
+      attestations: write
+    env:
+      # Read by the Makefile
+      GIT_VERSION: ${{ needs.version.outputs.tag }}
+      GIT_BRANCH: main
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: ./go.mod
+
       - name: Build every platform
         run: make build-dist
 
       - name: Create zip files
         run: make build-dist-zip
 
+      # Verify with: gh attestation verify <file> --repo slashdevops/aws_cloudwatch_exporter
+      - name: Attest the origin of the zip files
+        uses: actions/attest@v4
+        with:
+          subject-path: ./dist/assets/*.zip
+
       - name: Upload distribution files
         uses: actions/upload-artifact@v7
         with:
           name: dist
           path: ./dist/
-          retention-days: 1
+          retention-days: 7
 
   containers:
     name: Publish container images
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
+    env:
+      GIT_VERSION: ${{ needs.version.outputs.tag }}
     steps:
-      - name: Checkout
+      - name: Check out the tag
         uses: actions/checkout@v7
         with:
+          ref: ${{ needs.version.outputs.tag }}
           persist-credentials: false
 
       - name: Download distribution files
@@ -67,20 +147,24 @@ jobs:
         run: make container-build
 
       - name: Login to Docker Hub
-        run: make container-login
         env:
           REPOSITORY_REGISTRY_USERNAME: ${{ secrets.DOCKER_HUB_USER }}
           REPOSITORY_REGISTRY_TOKEN: ${{ secrets.DOCKER_HUB_PASSWORD }}
+        run: make container-login
 
       - name: Publish container images
         run: make container-publish
 
-  release:
-    name: Create Release
-    needs: [build, containers]
+  publish:
+    name: Publish release
+    needs: [version, containers]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Download distribution files
         uses: actions/download-artifact@v8
@@ -88,11 +172,8 @@ jobs:
           name: dist
           path: ./dist/
 
-      - name: Create Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ github.ref_name }}
-          generate_release_notes: true
-          files: |
-            dist/assets/*
+      - name: Add the files to the release
+        run: gh release upload "$TAG" ./dist/assets/* --clobber
+
+      - name: Publish the release
+        run: gh release edit "$TAG" --draft=false --latest

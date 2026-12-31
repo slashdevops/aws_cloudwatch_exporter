@@ -1,6 +1,6 @@
 # aws_cloudwatch_exporter
 
-![Main branch workflow](https://github.com/slashdevops/aws_cloudwatch_exporter/workflows/main%20branch%20workflow/badge.svg?branch=main)
+[![Release](https://github.com/slashdevops/aws_cloudwatch_exporter/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/slashdevops/aws_cloudwatch_exporter/actions/workflows/release.yml)
 ![Docker Pulls](https://img.shields.io/docker/pulls/slashdevops/aws-cloudwatch-exporter)
 
 Prometheus exporter for AWS CloudWatch
@@ -100,6 +100,8 @@ How the code is organized:
 
 AWS is behind an interface with the only operation used, so the tests [mock it with a function](https://docs.aws.amazon.com/sdk-for-go/v2/developer-guide/unit-testing.html).
 Prefer the standard library to a new dependency.
+
+The commits follow [Conventional Commits](https://www.conventionalcommits.org/), the releases [depend on them](docs/release.md).
 
 More information at [build.md](docs/build.md) and [release.md](docs/release.md)
 

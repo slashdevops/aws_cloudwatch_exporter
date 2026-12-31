@@ -1,6 +1,8 @@
 # Releases
 
-## Unreleased
+The notes of the versions after 0.1.0 are in [GitHub releases](https://github.com/slashdevops/aws_cloudwatch_exporter/releases)
+
+## 0.1.0
 
 * [Fixed] A metric query with its own `Period` changed the period of every query defined after it
 * [Fixed] `version --extended` and the `build_info` metric reported an empty branch
