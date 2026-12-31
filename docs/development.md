@@ -101,9 +101,12 @@ Add it to `NewHandler`, in `internal/web/web.go`, and a case to its test.
 | | Check | What it does |
 |---|---|---|
 | 💬 | Commit messages | The title and the commits follow [Conventional Commits](https://www.conventionalcommits.org/) |
-| 🧪 | Test | On Linux, macOS and Windows |
+| 🧪 | Test | On Linux and Windows |
 | 🔎 | Checks | Linters, vulnerabilities, format, and the build of every binary and image |
 | 🛡️ | CodeQL | Security analysis |
+
+🍎 The tests on macOS run only by hand, because its machines are not always available:
+`gh workflow run macos.yml --ref <branch>`.
 
 The first three are required to merge. After that, the [release](release.md) is automatic.
 
