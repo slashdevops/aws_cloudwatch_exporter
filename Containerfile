@@ -1,5 +1,11 @@
 ARG ARCH="amd64"
 ARG OS="linux"
+
+# Runs in the architecture of the machine that builds. The final image has no RUN,
+# so building it for another architecture does not need emulation.
+FROM --platform=${BUILDPLATFORM} quay.io/prometheus/busybox:latest AS home
+RUN mkdir -p /tmp/home/nobody/.aws
+
 FROM quay.io/prometheus/busybox-${OS}-${ARCH}:latest
 
 LABEL maintainer="Christian González Di Antonio <christian@slashdevops.com>" \
@@ -20,7 +26,8 @@ EXPOSE  ${PORT}
 # HEALTHCHECK is evaluated at run time, where a build argument no longer exists
 ENV PORT="${PORT}"
 
-RUN mkdir -p /home/nobody/.aws && chown -R nobody:nobody /home/nobody
+# 65534 is nobody
+COPY --from=home --chown=65534:65534 /tmp/home/ /home/
 ENV HOME="/home/nobody"
 USER nobody
 
