@@ -16,149 +16,120 @@ limitations under the License.
 package cmd
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
-	"net/http/pprof"
-	"os"
 	"time"
 
-	"github.com/aws/aws-sdk-go/service/cloudwatch"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"github.com/slashdevops/aws_cloudwatch_exporter/internal/awshelper"
 	"github.com/slashdevops/aws_cloudwatch_exporter/internal/collector"
+	"github.com/slashdevops/aws_cloudwatch_exporter/internal/config"
 	"github.com/slashdevops/aws_cloudwatch_exporter/internal/metrics"
 	"github.com/slashdevops/aws_cloudwatch_exporter/internal/server"
 	"github.com/slashdevops/aws_cloudwatch_exporter/internal/web"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
-// serverCmd represents the server command
-var (
-	serverCmd = &cobra.Command{
+const serverDocs = "see: https://github.com/slashdevops/aws_cloudwatch_exporter/blob/main/docs/server.md"
+
+func (a *app) newServerCmd() (*cobra.Command, error) {
+	cmd := &cobra.Command{
 		Use:   "server [commands]",
 		Short: "Useful to start http server as a scrape point for Prometheus.io",
 		Long:  `This command start and http server as a scrape point for Prometheus.io.`,
 	}
 
-	serverStartCmd = &cobra.Command{
+	flags := cmd.PersistentFlags()
+	flags.String("address", appIP, "IP Address in the host where you want the service listen, empty means all addresses")
+	flags.Uint16("port", appPort, "Port in the host where you want the service listen")
+	flags.Duration("readTimeout", 2*time.Second, "ReadTimeout is the maximum duration for reading the entire request, including the body. "+serverDocs)
+	flags.Duration("writeTimeout", 5*time.Second, "WriteTimeout is the maximum duration before timing out writes of the response. "+serverDocs)
+	flags.Duration("idleTimeout", 60*time.Second, "IdleTimeout is the maximum amount of time to wait for the next request when keep-alives are enabled. "+serverDocs)
+	flags.Duration("readHeaderTimeout", 5*time.Second, "ReadHeaderTimeout is the amount of time allowed to read request headers. "+serverDocs)
+	flags.Duration("shutdownTimeout", 30*time.Second, "The time you want to wait until connections established finish before shutdown the server")
+	flags.Bool("keepAlivesEnabled", true, "KeepAlivesEnabled controls whether HTTP keep-alives are enabled. "+serverDocs)
+	flags.String("logFormat", "text", "Define the log output format of the server, valid values [text|json]")
+
+	var errs []error
+	for _, name := range []string{
+		"address", "port", "readTimeout", "writeTimeout", "idleTimeout",
+		"readHeaderTimeout", "shutdownTimeout", "keepAlivesEnabled", "logFormat",
+	} {
+		errs = append(errs, a.loader.BindFlag("server."+name, flags.Lookup(name)))
+	}
+
+	cmd.AddCommand(&cobra.Command{
 		Use:   "start",
 		Short: "Start the http server to expose the metrics to Prometheus.io",
 		Long: `This command start the http server to handle connections for metrics endpoint.
 Usefully when you want to scrap metrics in production environment.`,
-		Run: func(cmd *cobra.Command, args []string) {
-			startCmd(cmd, args)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			conf, logger, err := a.load(cmd, true)
+			if err != nil {
+				return err
+			}
+
+			return a.serve(cmd.Context(), conf, logger)
 		},
-	}
-)
+	})
 
-func init() {
-	rootCmd.AddCommand(serverCmd)
-	serverCmd.AddCommand(serverStartCmd)
-
-	// Server variables
-	// Address
-	serverCmd.PersistentFlags().StringVar(&conf.Server.Address, "address", appIP, "IP Address in the host where you want the service listen, empty means all addresses")
-	if err := viper.BindPFlag("server.address", serverCmd.PersistentFlags().Lookup("address")); err != nil {
-		log.Error(err)
-	}
-
-	// Port
-	serverCmd.PersistentFlags().Uint16Var(&conf.Server.Port, "port", appPort, "Port in the host where you want the service listen")
-	if err := viper.BindPFlag("server.port", serverCmd.PersistentFlags().Lookup("port")); err != nil {
-		log.Error(err)
-	}
-
-	// ReadTimeout
-	serverCmd.PersistentFlags().DurationVar(&conf.Server.ReadTimeout, "readTimeout", 2*time.Second, "ReadTimeout is the maximum duration for reading the entire request, including the body. see: https://github.com/slashdevops/aws_cloudwatch_exporter/blob/main/docs/server.md")
-	if err := viper.BindPFlag("server.readTimeout", serverCmd.PersistentFlags().Lookup("readTimeout")); err != nil {
-		log.Error(err)
-	}
-
-	// WriteTimeout
-	serverCmd.PersistentFlags().DurationVar(&conf.Server.WriteTimeout, "writeTimeout", 5*time.Second, "WriteTimeout is the maximum duration before timing out writes of the response. see: https://github.com/slashdevops/aws_cloudwatch_exporter/blob/main/docs/server.md")
-	if err := viper.BindPFlag("server.writeTimeout", serverCmd.PersistentFlags().Lookup("writeTimeout")); err != nil {
-		log.Error(err)
-	}
-
-	// IdleTimeout
-	serverCmd.PersistentFlags().DurationVar(&conf.Server.IdleTimeout, "idleTimeout", 60*time.Second, "IdleTimeout is the maximum amount of time to wait for the next request when keep-alives are enabled. see: https://github.com/slashdevops/aws_cloudwatch_exporter/blob/main/docs/server.md")
-	if err := viper.BindPFlag("server.idleTimeout", serverCmd.PersistentFlags().Lookup("idleTimeout")); err != nil {
-		log.Error(err)
-	}
-
-	// ReadHeaderTimeout
-	serverCmd.PersistentFlags().DurationVar(&conf.Server.ReadHeaderTimeout, "readHeaderTimeout", 5*time.Second, "ReadHeaderTimeout is the amount of time allowed to read request headers. see: https://github.com/slashdevops/aws_cloudwatch_exporter/blob/main/docs/server.md")
-	if err := viper.BindPFlag("server.readHeaderTimeout", serverCmd.PersistentFlags().Lookup("readHeaderTimeout")); err != nil {
-		log.Error(err)
-	}
-
-	// ShutdownTimeout
-	serverCmd.PersistentFlags().DurationVar(&conf.Server.ShutdownTimeout, "shutdownTimeout", 30*time.Second, "The time you want to wait until connections established finish before shutdown the server")
-	if err := viper.BindPFlag("server.shutdownTimeout", serverCmd.PersistentFlags().Lookup("shutdownTimeout")); err != nil {
-		log.Error(err)
-	}
-
-	// KeepAlivesEnabled
-	serverCmd.PersistentFlags().BoolVar(&conf.Server.KeepAlivesEnabled, "keepAlivesEnabled", true, "KeepAlivesEnabled controls whether HTTP keep-alives are enabled. see: https://github.com/slashdevops/aws_cloudwatch_exporter/blob/main/docs/server.md")
-	if err := viper.BindPFlag("server.keepAlivesEnabled", serverCmd.PersistentFlags().Lookup("keepAlivesEnabled")); err != nil {
-		log.Error(err)
-	}
-
-	// LogFormat
-	serverCmd.PersistentFlags().StringVar(&conf.Server.LogFormat, "logFormat", "text", "Define the log output format of the server, valid values [text|json]")
-	if err := viper.BindPFlag("server.logFormat", serverCmd.PersistentFlags().Lookup("logFormat")); err != nil {
-		log.Error(err)
-	}
+	return cmd, errors.Join(errs...)
 }
 
-func startCmd(cmd *cobra.Command, args []string) {
-	loadFromConfigFiles(conf.Application.ServerFile, &conf)
-	loadFromMetricsFiles(&conf)
-	validateMetricsQueries(&conf)
-
-	log.Debugf("Available configuration: %s", conf.ToJSON())
-	log.Debugf("Available Env Vars: %s", os.Environ())
-
-	m := metrics.New(&conf)
-	sess := awshelper.NewSession()
-	cwc := cloudwatch.New(sess)
-
-	c := collector.New(&conf, m, cwc)
-
-	prometheus.MustRegister(c)
-
-	handlers := web.NewHandlers(&conf)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", handlers.Home)
-	mux.HandleFunc(conf.Application.HealthPath, handlers.Health)
-	mux.Handle(conf.Application.MetricsPath, promhttp.Handler())
-
-	// Debug & Profiling
-	mux.HandleFunc("/debug/pprof/", pprof.Index)
-	mux.HandleFunc("/debug/pprof/heap", pprof.Index)
-	mux.HandleFunc("/debug/pprof/mutex", pprof.Index)
-	mux.HandleFunc("/debug/pprof/goroutine", pprof.Index)
-	mux.HandleFunc("/debug/pprof/threadcreate", pprof.Index)
-	mux.HandleFunc("/debug/pprof/block", pprof.Index)
-	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
-	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
-	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
-	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
-
-	// this channel is to wait routines
-	done := make(chan bool, 1)
-	s := server.New(mux, &conf)
-
-	// This run a go routine to listen Operating System signals
-	// and execute a Gracefully shutdown when those occurs
-	s.ListenOSSignals(&done)
-
-	if err := s.Start(); err != nil {
-		log.Fatalf("The server process could not be started: %s", err.Error())
+// serve exposes the metrics until ctx is done.
+func (a *app) serve(ctx context.Context, conf *config.All, logger *slog.Logger) error {
+	api, err := a.NewMetricDataAPI(ctx, logger)
+	if err != nil {
+		return err
 	}
 
-	// Blocked until others routines finished
-	<-done
+	handler, err := newMetricsHandler(collector.New(
+		collector.Config{
+			Name:       conf.Name,
+			Version:    conf.Version,
+			Revision:   conf.Revision,
+			Branch:     conf.Branch,
+			GoVersion:  conf.GoVersion,
+			Period:     conf.MetricStatPeriod,
+			TimeWindow: conf.MetricTimeWindow,
+		},
+		metrics.NewQueries(conf.MetricDataQueries), api, a.Now, logger,
+	))
+	if err != nil {
+		return err
+	}
+
+	page := web.Page{
+		Name:          conf.Name,
+		Description:   conf.Description,
+		GitRepository: conf.GitRepository,
+		MetricsPath:   conf.MetricsPath,
+		HealthPath:    conf.HealthPath,
+		VersionInfo:   conf.VersionInfo,
+		BuildInfo:     conf.BuildInfo,
+	}
+
+	return server.New(conf.Server, web.NewHandler(page, handler, logger), logger).Run(ctx)
+}
+
+// newMetricsHandler exposes a collector, along with the metrics of the Go
+// runtime, the process and the handler itself.
+func newMetricsHandler(c prometheus.Collector) (http.Handler, error) {
+	registry := prometheus.NewRegistry()
+
+	for _, c := range []prometheus.Collector{
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		c,
+	} {
+		if err := registry.Register(c); err != nil {
+			return nil, fmt.Errorf("registering metrics: %w", err)
+		}
+	}
+
+	return promhttp.InstrumentMetricHandler(registry, promhttp.HandlerFor(registry, promhttp.HandlerOpts{})), nil
 }

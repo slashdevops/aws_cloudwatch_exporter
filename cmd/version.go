@@ -18,32 +18,28 @@ package cmd
 import (
 	"fmt"
 
+	"github.com/prometheus/common/version"
 	"github.com/spf13/cobra"
 )
 
-// versionCmd represents the version command
-var versionCmd = &cobra.Command{
-	Use:   "version",
-	Short: "Show the application version",
-	Long:  `Show the application version and its details.`,
-	Run: func(cmd *cobra.Command, args []string) {
-		exd, _ := cmd.Flags().GetBool("extended")
-		if exd {
-			fmt.Printf(
-				"version: %s, "+
-					"revision: %s, "+
-					"branch: %s\n",
-				conf.Version,
-				conf.Revision,
-				conf.Branch)
-		} else {
-			fmt.Println(conf.Version)
-		}
-	},
-}
+func newVersionCmd() *cobra.Command {
+	var extended bool
 
-func init() {
-	rootCmd.AddCommand(versionCmd)
+	cmd := &cobra.Command{
+		Use:   "version",
+		Short: "Show the application version",
+		Long:  `Show the application version and its details.`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			out := version.Version
+			if extended {
+				out = fmt.Sprintf("version: %s, revision: %s, branch: %s", version.Version, version.Revision, version.Branch)
+			}
+			_, err := fmt.Fprintln(cmd.OutOrStdout(), out)
 
-	versionCmd.Flags().BoolP("extended", "", false, "Show the extended version information")
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&extended, "extended", false, "Show the extended version information")
+
+	return cmd
 }

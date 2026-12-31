@@ -17,76 +17,77 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
-	"os"
-	"os/signal"
 	"strconv"
-	"syscall"
 
-	log "github.com/sirupsen/logrus"
 	"github.com/slashdevops/aws_cloudwatch_exporter/internal/config"
 )
 
+// Server is an http server which stops gracefully.
 type Server struct {
-	c *config.All
-	s *http.Server
+	conf   config.Server
+	http   *http.Server
+	logger *slog.Logger
 }
 
-func New(mux *http.ServeMux, c *config.All) *Server {
-	httpServer := &http.Server{
-		ReadTimeout:       c.Server.ReadTimeout,
-		WriteTimeout:      c.Server.WriteTimeout,
-		IdleTimeout:       c.Server.IdleTimeout,
-		ReadHeaderTimeout: c.Server.ReadHeaderTimeout,
-		Addr:              c.Server.Address + ":" + strconv.Itoa(int(c.Server.Port)),
-		Handler:           mux,
+func New(conf config.Server, handler http.Handler, logger *slog.Logger) *Server {
+	s := &http.Server{
+		ReadTimeout:       conf.ReadTimeout,
+		WriteTimeout:      conf.WriteTimeout,
+		IdleTimeout:       conf.IdleTimeout,
+		ReadHeaderTimeout: conf.ReadHeaderTimeout,
+		Handler:           handler,
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
+	}
+	s.SetKeepAlivesEnabled(conf.KeepAlivesEnabled)
+
+	return &Server{conf: conf, http: s, logger: logger}
+}
+
+// Run listens on the configured address until ctx is done.
+func (s *Server) Run(ctx context.Context) error {
+	address := net.JoinHostPort(s.conf.Address, strconv.Itoa(int(s.conf.Port)))
+
+	listener, err := new(net.ListenConfig).Listen(ctx, "tcp", address)
+	if err != nil {
+		return fmt.Errorf("starting server: %w", err)
 	}
 
-	httpServer.SetKeepAlivesEnabled(c.Server.KeepAlivesEnabled)
+	return s.Serve(ctx, listener)
+}
 
-	server := &Server{
-		c: c,
-		s: httpServer,
+// Serve accepts connections until ctx is done. Then it waits up to
+// ShutdownTimeout for the ones in progress.
+func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
+	s.logger.Info("server started", "address", listener.Addr().String())
+
+	failed := make(chan error, 1)
+	go func() { failed <- s.http.Serve(listener) }()
+
+	select {
+	case err := <-failed:
+		return fmt.Errorf("serving: %w", err)
+	case <-ctx.Done():
 	}
-	return server
-}
 
-func (s *Server) ListenOSSignals(done *chan bool) {
-	go func(s *Server, done *chan bool) {
-		osSignals := make(chan os.Signal, 1)
-		signal.Notify(osSignals, os.Interrupt)
-		signal.Notify(osSignals, syscall.SIGTERM)
-		signal.Notify(osSignals, syscall.SIGINT)
-		signal.Notify(osSignals, syscall.SIGQUIT)
+	s.logger.Info("stopping server", "timeout", s.conf.ShutdownTimeout)
 
-		log.Info("Server is listening Operating System signals")
-		sig := <-osSignals
-		log.Warnf("Received signal %s from Operation System", sig)
-		s.doGracefullyShutdown()
-
-		// Notify main routine shutdown is done
-		*done <- true
-	}(s, done)
-}
-
-func (s *Server) doGracefullyShutdown() {
-	log.Warnf("Graceful shutdown, wait at least %vs before stop\n", s.c.Server.ShutdownTimeout.Seconds())
-
-	ctx, cancel := context.WithTimeout(context.Background(), s.c.ShutdownTimeout)
+	// ctx is already done, the shutdown needs its own
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.conf.ShutdownTimeout)
 	defer cancel()
 
-	s.s.SetKeepAlivesEnabled(false)
-
-	if err := s.s.Shutdown(ctx); err != nil {
-		log.Fatalf("Server was shutdown, %s\n", err)
+	if err := s.http.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("stopping server: %w", err)
 	}
-	log.Info("Server stopped")
-}
-
-func (s *Server) Start() (err error) {
-	log.Infof("Server starting on %s:%v", s.c.Server.Address, s.c.Server.Port)
-	if err := s.s.ListenAndServe(); err != http.ErrServerClosed {
-		return err
+	if err := <-failed; !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("serving: %w", err)
 	}
-	return
+
+	s.logger.Info("server stopped")
+
+	return nil
 }

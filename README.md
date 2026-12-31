@@ -58,7 +58,6 @@ docker run --rm \
     -v ~/tmp/queries/m2.yaml:/home/nobody/m2.yaml:ro \
     -v /tmp/:/home/nobody/tmp/:rw \
     -v ~/.aws:/home/nobody/.aws:ro \
-    -e "AWS_SDK_LOAD_CONFIG=true" \
     -e "AWS_PROFILE=slashdevops" \
     slashdevops/aws-cloudwatch-exporter:latest metrics get --metricsFiles /home/nobody/m1.yaml --outFile /home/nobody/tmp/out.yaml
 ```
@@ -74,7 +73,6 @@ cat /tmp/out.yaml
 If you download the binary from releases
 
 ```bash
-AWS_SDK_LOAD_CONFIG="true" \
 AWS_PROFILE="slashdevops" \
 ./aws_cloudwatch_exporter metrics get \
     --metricsFiles ~/tmp/queries/m1.yaml \
@@ -89,6 +87,19 @@ Requires Go (the version in [go.mod](go.mod)) and make; [podman](https://podman.
 make help   # list every target
 make        # clean, lint, test and build into ./build
 ```
+
+How the code is organized:
+
+* `main.go` creates the real dependencies (AWS client, clock) and injects them in the commands.
+* `cmd` has the commands. They only connect the packages below.
+* `internal/config` reads and validates the configuration.
+* `internal/metrics` translates the metrics queries to CloudWatch and Prometheus, and requests the data.
+* `internal/collector` is the Prometheus collector.
+* `internal/web` and `internal/server` are the http routes and server.
+* `internal/awshelper` loads the AWS credentials.
+
+AWS is behind an interface with the only operation used, so the tests [mock it with a function](https://docs.aws.amazon.com/sdk-for-go/v2/developer-guide/unit-testing.html).
+Prefer the standard library to a new dependency.
 
 More information at [build.md](docs/build.md) and [release.md](docs/release.md)
 

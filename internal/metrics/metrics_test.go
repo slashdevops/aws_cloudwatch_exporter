@@ -20,15 +20,33 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/cloudwatch"
-	log "github.com/sirupsen/logrus"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
 	"github.com/slashdevops/aws_cloudwatch_exporter/internal/config"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
-func prepareMetrics() *config.MetricDataQueriesConf {
-	MetricDataQueriesYaml := `
+func parseQueries(t *testing.T, doc string) []config.MetricDataQuery {
+	t.Helper()
+	var c config.MetricDataQueriesConf
+	if err := yaml.Load([]byte(doc), &c); err != nil {
+		t.Fatal(err)
+	}
+	return c.MetricDataQueries
+}
+
+func date(t *testing.T, s string) time.Time {
+	t.Helper()
+	d, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestGetMetricDataInput(t *testing.T) {
+	queries := NewQueries(parseQueries(t, `
 MetricDataQueries:
   - Id: m1
     MetricStat:
@@ -39,186 +57,110 @@ MetricDataQueries:
           - Name: AutoScalingGroupName
             Value: my-asg
       Stat: Average
-`
-	c := config.MetricDataQueriesConf{}
-	err := yaml.Unmarshal([]byte(MetricDataQueriesYaml), &c)
-	if err != nil {
-		log.Fatalf("error: %v", err)
-	}
-	return &c
-}
+      Unit: Percent
+`))
+	start, end := date(t, "2020-05-10T11:00:00Z"), date(t, "2020-05-10T11:10:00Z")
 
-func prepareAWSMetrics() *cloudwatch.GetMetricDataInput {
+	got := queries.GetMetricDataInput(start, end, 5*time.Minute)
 
-	return &cloudwatch.GetMetricDataInput{
-		EndTime: aws.Time(parseDate("2020-05-10T11:10:00Z", time.RFC3339)),
-		MetricDataQueries: []*cloudwatch.MetricDataQuery{&cloudwatch.MetricDataQuery{
+	want := &cloudwatch.GetMetricDataInput{
+		StartTime: &start,
+		EndTime:   &end,
+		ScanBy:    types.ScanByTimestampDescending,
+		MetricDataQueries: []types.MetricDataQuery{{
 			Id:    aws.String("m1"),
 			Label: aws.String("aws_ec_2_cpu_utilization_average"),
-			MetricStat: &cloudwatch.MetricStat{
-				Metric: &cloudwatch.Metric{
-					Dimensions: []*cloudwatch.Dimension{
-						{
-							Name:  aws.String("AutoScalingGroupName"),
-							Value: aws.String("my-asg"),
-						},
-					},
+			MetricStat: &types.MetricStat{
+				Metric: &types.Metric{
+					Dimensions: []types.Dimension{{
+						Name:  aws.String("AutoScalingGroupName"),
+						Value: aws.String("my-asg"),
+					}},
 					MetricName: aws.String("CPUUtilization"),
 					Namespace:  aws.String("AWS/EC2"),
 				},
-				Period: aws.Int64(300),
+				Period: aws.Int32(300),
 				Stat:   aws.String("Average"),
+				Unit:   types.StandardUnitPercent,
 			},
 			ReturnData: aws.Bool(true),
 		}},
-		ScanBy:    aws.String("TimestampDescending"),
-		StartTime: aws.Time(parseDate("2020-05-10T11:00:00Z", time.RFC3339)),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("\n got: %+v\nwant: %+v", got, want)
 	}
 }
 
-func Test_metrics_GetMetricDataInput(t *testing.T) {
-	type fields struct {
-		MetricDataQueriesConf *config.MetricDataQueriesConf
-	}
-	type args struct {
-		st time.Time
-		et time.Time
-		p  time.Duration
-		nt string
-	}
-	tests := []struct {
-		name   string
-		fields fields
-		args   args
-		want   *cloudwatch.GetMetricDataInput
-	}{
-		{
-			name: "FirstCase",
-			fields: fields{
-				MetricDataQueriesConf: prepareMetrics(),
-			},
-			args: args{
-				st: parseDate("2020-05-10T11:00:00Z", time.RFC3339),
-				et: parseDate("2020-05-10T11:10:00Z", time.RFC3339),
-				p:  parseDuration("5m"),
-				nt: "",
-			},
-			want: prepareAWSMetrics(),
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m := &metrics{
-				MetricDataQueriesConf: tt.fields.MetricDataQueriesConf,
-			}
-			if got := m.GetMetricDataInput(tt.args.st, tt.args.et, tt.args.p, tt.args.nt); !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("GetMetricDataInput(): got: %v --> want: %v", got, tt.want)
-			}
-		})
-	}
-}
+func TestGetMetricDataInputPeriodOverride(t *testing.T) {
+	conf := make([]config.MetricDataQuery, 3)
+	conf[1].MetricStat.Period = 60
 
-func Test_metrics_GetMetricDataInput_PeriodOverride(t *testing.T) {
-	c := config.MetricDataQueriesConf{MetricDataQueries: make([]config.MetricDataQuery, 3)}
-	c.MetricDataQueries[1].MetricStat.Period = 60
-
-	m := &metrics{MetricDataQueriesConf: &c}
-	got := m.GetMetricDataInput(time.Time{}, time.Time{}, 5*time.Minute, "")
+	got := NewQueries(conf).GetMetricDataInput(time.Time{}, time.Time{}, 5*time.Minute)
 
 	// The override belongs to its own metric, not to the ones after it
-	for i, want := range []int64{300, 60, 300} {
-		if p := aws.Int64Value(got.MetricDataQueries[i].MetricStat.Period); p != want {
+	for i, want := range []int32{300, 60, 300} {
+		if p := aws.ToInt32(got.MetricDataQueries[i].MetricStat.Period); p != want {
 			t.Errorf("query %d: got period %d, want %d", i, p, want)
 		}
 	}
 }
 
-func Test_GetTimeStamps(t *testing.T) {
-	type args struct {
-		now time.Time
-		p   string
-		tg  string
+func TestDescs(t *testing.T) {
+	queries := NewQueries(parseQueries(t, `
+MetricDataQueries:
+  - Id: m2
+    MetricStat:
+      Metric:
+        Namespace: AWS/DynamoDB
+        MetricName: ProvisionedWriteCapacityUnits
+        Dimensions:
+          - {Name: TableName, Value: Player}
+          - {Name: Region, Value: eu-west-1}
+      Stat: Maximum
+      Unit: Count
+      Period: 60
+  - Id: m1
+    MetricStat:
+      Metric: {Namespace: AWS/EC2, MetricName: CPUUtilization}
+      Stat: Average
+`))
+
+	descs := queries.Descs()
+	if len(descs) != 2 {
+		t.Fatalf("got %d descriptions, want 2", len(descs))
 	}
-	tests := []struct {
-		name          string
-		args          args
-		wantStartTime time.Time
-		wantEndTime   time.Time
-		wantPeriod    time.Duration
-	}{
-		{
-			name: "Test5mPeriodAnd10mTimeGapMinutesExact",
-			args: args{
-				now: parseDate("2020-05-10T11:05:00Z", time.RFC3339),
-				p:   "5m",
-				tg:  "10m",
-			},
-			wantStartTime: parseDate("2020-05-10T10:55:00Z", time.RFC3339),
-			wantEndTime:   parseDate("2020-05-10T11:15:00Z", time.RFC3339),
-			wantPeriod:    parseDuration("5m"),
-		},
-		{
-			name: "Test5mPeriodAnd10mTimeGapMinutesUpper",
-			args: args{
-				now: parseDate("2020-05-10T11:06:25Z", time.RFC3339),
-				p:   "5m",
-				tg:  "10m",
-			},
-			wantStartTime: parseDate("2020-05-10T10:55:00Z", time.RFC3339),
-			wantEndTime:   parseDate("2020-05-10T11:15:00Z", time.RFC3339),
-			wantPeriod:    parseDuration("5m"),
-		},
-		{
-			name: "Test5mPeriodAnd10mTimeGapMinutesLower",
-			args: args{
-				now: parseDate("2020-05-10T11:04:59Z", time.RFC3339),
-				p:   "5m",
-				tg:  "10m",
-			},
-			wantStartTime: parseDate("2020-05-10T10:50:00Z", time.RFC3339),
-			wantEndTime:   parseDate("2020-05-10T11:10:00Z", time.RFC3339),
-			wantPeriod:    parseDuration("5m"),
-		},
-		{
-			name: "Test5mPeriodAnd10mTimeGapEndDay",
-			args: args{
-				now: parseDate("2020-05-11T00:04:59Z", time.RFC3339),
-				p:   "5m",
-				tg:  "10m",
-			},
-			wantStartTime: parseDate("2020-05-10T23:50:00Z", time.RFC3339),
-			wantEndTime:   parseDate("2020-05-11T00:10:00Z", time.RFC3339),
-			wantPeriod:    parseDuration("5m"),
-		},
+
+	const want = `Desc{fqName: "aws_dynamo_db_provisioned_write_capacity_units_maximum", ` +
+		`help: "aws_dynamo_db_provisioned_write_capacity_units_maximum represent the AWS CloudWatch Metric: AWS/DynamoDB --> ProvisionedWriteCapacityUnits, Dimensions: [TableName,Region], Statistic: Maximum, Unit: Count, Period: 60s", ` +
+		`unit: "", constLabels: {Region="eu-west-1",TableName="Player"}, variableLabels: {}}`
+	if got := descs[0].String(); got != want {
+		t.Errorf("\n got: %s\nwant: %s", got, want)
+	}
+
+	if desc, ok := queries.Desc("m1"); !ok || desc != descs[1] {
+		t.Errorf("Desc(m1): got %v, %v", desc, ok)
+	}
+	if _, ok := queries.Desc("unknown"); ok {
+		t.Error("Desc(unknown): got a description")
+	}
+}
+
+func TestTimeRange(t *testing.T) {
+	tests := []struct{ name, now, wantStart, wantEnd string }{
+		{"exact", "2020-05-10T11:05:00Z", "2020-05-10T10:55:00Z", "2020-05-10T11:15:00Z"},
+		{"after", "2020-05-10T11:06:25Z", "2020-05-10T10:55:00Z", "2020-05-10T11:15:00Z"},
+		{"before", "2020-05-10T11:04:59Z", "2020-05-10T10:50:00Z", "2020-05-10T11:10:00Z"},
+		{"end of day", "2020-05-11T00:04:59Z", "2020-05-10T23:50:00Z", "2020-05-11T00:10:00Z"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gotStartTime, gotEndTime, gotPeriod := GetTimeStamps(tt.args.now, tt.args.p, tt.args.tg)
-			if gotStartTime != tt.wantStartTime {
-				t.Errorf("got: StartTime = %v --> want: %v", gotStartTime, tt.wantStartTime)
+			start, end := TimeRange(date(t, tt.now), 5*time.Minute, 10*time.Minute)
+			if want := date(t, tt.wantStart); !start.Equal(want) {
+				t.Errorf("start: got %v, want %v", start, want)
 			}
-			if gotEndTime != tt.wantEndTime {
-				t.Errorf("got: EndTime = %v --> want: %v", gotEndTime, tt.wantEndTime)
-			}
-			if gotPeriod != tt.wantPeriod {
-				t.Errorf("got: Period = %v --> want: %v", gotPeriod, tt.wantPeriod)
+			if want := date(t, tt.wantEnd); !end.Equal(want) {
+				t.Errorf("end: got %v, want %v", end, want)
 			}
 		})
 	}
-}
-
-func parseDuration(d string) time.Duration {
-	td, err := time.ParseDuration(d)
-	if err != nil {
-		log.Errorf("Error parsing period: %v, %v", d, err)
-	}
-	return td
-}
-
-func parseDate(d string, l string) time.Time {
-	td, err := time.Parse(l, d)
-	if err != nil {
-		log.Errorf("Error parsing date: %v, %v", d, err)
-	}
-	return td
 }

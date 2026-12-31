@@ -16,240 +16,132 @@ limitations under the License.
 package cmd
 
 import (
-	"encoding/json"
-	"fmt"
-	"os"
-	"path/filepath"
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
 	"strings"
+	"time"
 
-	"dario.cat/mergo"
 	"github.com/prometheus/common/version"
-	"github.com/sirupsen/logrus"
 	"github.com/slashdevops/aws_cloudwatch_exporter/internal/config"
+	"github.com/slashdevops/aws_cloudwatch_exporter/internal/metrics"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
-	"gopkg.in/yaml.v3"
 )
 
 const (
 	appName        = "aws_cloudwatch_exporter"
 	appDescription = `AWS CloudWatch exporter for prometheus.io
 This exporter use GetMetricData API to get the metrics from AWS CloudWatch`
-	appDescriptionShort  = "AWS CloudWatch exporter for prometheus.io"
-	appGitRepository     = "https://github.com/slashdevops/aws_cloudwatch_exporter"
-	appMetricsPath       = "/metrics"
-	appHealthPath        = "/health"
-	appIP                = "127.0.0.1"
-	appPort              = 9690
-	appMaxMetricsQueries = 500
+	appDescriptionShort = "AWS CloudWatch exporter for prometheus.io"
+	appGitRepository    = "https://github.com/slashdevops/aws_cloudwatch_exporter"
+	appMetricsPath      = "/metrics"
+	appHealthPath       = "/health"
+	appIP               = "127.0.0.1"
+	appPort             = 9690
 )
 
-// rootCmd represents the base command when called without any subcommands
-var (
-	// Global vars
-	conf config.All
-
-	rootCmd = &cobra.Command{
-		Use:   appName,
-		Short: appDescriptionShort,
-		Long:  appDescription,
-	}
-	log = logrus.New()
-)
-
-func Execute() {
-	if err := rootCmd.Execute(); err != nil {
-		fmt.Println(err)
-		os.Exit(1)
-	}
+// Dependencies are what the commands need from the outside world. main provides
+// the real ones, and the tests their own.
+type Dependencies struct {
+	// NewMetricDataAPI is called only by the commands which use AWS
+	NewMetricDataAPI func(context.Context, *slog.Logger) (metrics.GetMetricDataAPI, error)
+	Now              func() time.Time
 }
 
-func init() {
-	cobra.OnInitialize(initConfig)
-
-	// Debug
-	rootCmd.PersistentFlags().BoolVar(&conf.Server.Debug, "debug", false, "If enabled, the log debug messages are visible in the log output")
-	if err := viper.BindPFlag("server.debug", rootCmd.PersistentFlags().Lookup("debug")); err != nil {
-		log.Error(err)
-	}
-
-	// Files
-	rootCmd.PersistentFlags().StringVar(&conf.Application.ServerFile, "serverFile", "server.yaml", "The file with the server configuration, see: README.md")
-	if err := viper.BindPFlag("application.serverFile", rootCmd.PersistentFlags().Lookup("serverFile")); err != nil {
-		log.Error(err)
-	}
-
-	rootCmd.PersistentFlags().StringSliceVar(&conf.Application.MetricsFiles, "metricsFiles", []string{"metrics.yaml"}, "Metrics queries files, the file or files with the metrics queries. example: --metricsFiles ~/tmp/queries/m1.yaml --metricsFiles ~/tmp/queries/m2.yml")
-	if err := viper.BindPFlag("application.metricsFiles", rootCmd.PersistentFlags().Lookup("metricsFiles")); err != nil {
-		log.Error(err)
-	}
+// app is what the commands share.
+type app struct {
+	Dependencies
+	loader *config.Loader
 }
 
-func initConfig() {
-	if strings.ToLower(conf.Server.LogFormat) == "json" {
-		log.SetFormatter(&logrus.JSONFormatter{})
-	} else {
-		log.SetFormatter(&logrus.TextFormatter{})
+// NewRootCmd returns the command line of the exporter.
+func NewRootCmd(deps Dependencies) (*cobra.Command, error) {
+	a := &app{
+		Dependencies: deps,
+		loader:       config.NewLoader("/etc/"+appName, "."),
 	}
 
-	if conf.Server.Debug {
-		log.SetLevel(logrus.DebugLevel)
-	} else {
-		log.SetLevel(logrus.InfoLevel)
+	root := &cobra.Command{
+		Use:           appName,
+		Short:         appDescriptionShort,
+		Long:          appDescription,
+		SilenceErrors: true, // main prints them
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			// From here the command line is right, showing its usage does not help
+			cmd.SilenceUsage = true
+		},
 	}
 
-	log.SetOutput(os.Stdout)
+	flags := root.PersistentFlags()
+	flags.Bool("debug", false, "If enabled, the log debug messages are visible in the log output")
+	flags.String("serverFile", "server.yaml", "The file with the server configuration, see: README.md")
+	flags.StringSlice("metricsFiles", []string{"metrics.yaml"}, "Metrics queries files, the file or files with the metrics queries. example: --metricsFiles ~/tmp/queries/m1.yaml --metricsFiles ~/tmp/queries/m2.yml")
 
-	// Set the output of the message for the current logrus instance,
-	// Output of logrus instance can be set to any io.writer
-	log.Out = os.Stdout
+	metricsCmd, metricsErr := a.newMetricsCmd()
+	serverCmd, serverErr := a.newServerCmd()
+	root.AddCommand(metricsCmd, serverCmd, newVersionCmd())
 
-	// Set default values
-	conf.Application.Name = appName
-	conf.Application.Description = appDescription
-	conf.Application.GitRepository = appGitRepository
-	conf.Application.MetricsPath = appMetricsPath
-	conf.Application.HealthPath = appHealthPath
-	conf.Application.Version = version.Version
-	conf.Application.Revision = version.Revision
-	conf.Application.Branch = version.Branch
-	conf.Application.GoVersion = version.GoVersion
-	conf.Application.BuildUser = version.BuildUser
-	conf.Application.BuildDate = version.BuildDate
-	conf.Application.VersionInfo = version.Info()
-	conf.Application.BuildInfo = version.BuildContext()
+	return root, errors.Join(
+		a.loader.BindFlag("server.debug", flags.Lookup("debug")),
+		a.loader.BindFlag("application.serverFile", flags.Lookup("serverFile")),
+		a.loader.BindFlag("application.metricsFiles", flags.Lookup("metricsFiles")),
+		metricsErr,
+		serverErr,
+	)
 }
 
-// Unmarshall Yaml files into c config structure
-func loadFromConfigFiles(fileName string, c *config.All) {
-
-	if !fileExists(fileName) {
-		log.Warnf("The file %s doesn't exist, I will try to use configuration values from flags or ENV vars", fileName)
+// load returns the configuration, and the logger it asks for. The server file is
+// optional: without it the values come from the flags and environment variables.
+func (a *app) load(cmd *cobra.Command, withServerFile bool) (*config.All, *slog.Logger, error) {
+	var serverFile string
+	if withServerFile {
+		var err error
+		if serverFile, err = a.loader.ReadServerFile(); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, err
+		}
 	}
 
-	log.Infof("Reading configuration file: %s", fileName)
-
-	// fileNameNoExt := strings.TrimSuffix(file, filepath.Ext(file))
-
-	log.Debugf("Parsing configuration file path: %s", fileName)
-	log.Debugf("File: %s", filepath.Base(fileName))
-	// log.Debugf("File without ext: %s", fileNameNoExt)
-	log.Debugf("Location: %s", filepath.Dir(fileName))
-	log.Debugf("File ext: %s", filepath.Ext(fileName)[1:])
-
-	// viper.SetConfigName(fileNameNoExt)
-	viper.SetConfigName(filepath.Base(fileName))
-	viper.AddConfigPath(filepath.Dir(fileName))
-	viper.AddConfigPath("/etc/" + appName)
-	viper.AddConfigPath(".")
-	viper.SetConfigType(filepath.Ext(fileName)[1:])
-
-	// Read env vars equals as the mapstructure defined into the config.go
-	viper.AutomaticEnv()
-	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
-
-	log.Debugf("Available Env Vars: %s", os.Environ())
-
-	log.Debugf("Loading configuration from file: %s", fileName)
-	if err := viper.ReadInConfig(); err != nil {
-		log.Fatalf("Error reading config file, %s", err)
-	}
-
-	log.Debugf("Filling configuration structure from file: %s", fileName)
-	err := viper.Unmarshal(&c)
+	conf, err := a.loader.Load()
 	if err != nil {
-		log.Fatalf("Unable to decode into struct, %v", err)
+		return nil, nil, err
 	}
 
+	logger := newLogger(cmd.ErrOrStderr(), conf.Server.LogFormat, conf.Server.Debug)
+	if withServerFile && serverFile == "" {
+		logger.Warn("server file not found, using flags and environment variables", "file", conf.ServerFile)
+	}
+
+	conf.Name = appName
+	conf.Description = appDescription
+	conf.GitRepository = appGitRepository
+	conf.MetricsPath = appMetricsPath
+	conf.HealthPath = appHealthPath
+	conf.Version = version.Version
+	conf.Revision = version.Revision
+	conf.Branch = version.Branch
+	conf.GoVersion = version.GoVersion
+	conf.BuildUser = version.BuildUser
+	conf.BuildDate = version.BuildDate
+	conf.VersionInfo = version.Info()
+	conf.BuildInfo = version.BuildContext()
+
+	logger.Info("configuration loaded", "server_file", serverFile, "metrics_files", conf.MetricsFiles, "queries", len(conf.MetricDataQueries))
+	logger.Debug("configuration", "server", conf.Server, "application", conf.Application)
+
+	return conf, logger, nil
 }
 
-// Unmarshall Yaml files into c config structure
-// NOTE: Unfortunately viper.MergeInConfig() does the merge using override, so
-// this is the reason to do not user it.
-func loadFromMetricsFiles(c *config.All) {
-
-	metricsQueries := MergeMetricsFiles(c.Application.MetricsFiles)
-
-	if err := viper.MergeConfigMap(metricsQueries); err != nil {
-		log.Fatalf("Error merging MetricsQueries read from files into config structure, check your metrics queries: %s", err.Error())
+func newLogger(w io.Writer, format string, debug bool) *slog.Logger {
+	opts := &slog.HandlerOptions{Level: slog.LevelInfo}
+	if debug {
+		opts.Level = slog.LevelDebug
 	}
 
-	if len(c.Application.MetricsFiles) > 0 {
-		log.Debugf("Filling configuration structure from metrics queries file: %s", c.Application.MetricsFiles)
-		err := viper.Unmarshal(&c)
-		if err != nil {
-			log.Fatalf("Unable to unmarshal Metrics queries files into config struct, %s", err.Error())
-		}
-	} else {
-		log.Fatal("Metrics queries files don't provided, you need to provide at least one to continue")
-	}
-}
-
-// This function merge files with metrics queries into a map without override keys
-func MergeMetricsFiles(files []string) map[string]interface{} {
-	var resultValues map[string]interface{}
-	for _, file := range files {
-
-		if !fileExists(file) {
-			log.Fatalf("The file %s does not exist, you need to provide valid metrics queries file", file)
-		}
-
-		fileExt := strings.ToLower(filepath.Ext(file)[1:])
-		log.Infof("Reading metrics queries file: %s", file)
-		log.Debugf("File type: %s", fileExt)
-
-		var override map[string]interface{}
-		bs, err := os.ReadFile(file) //nolint:gosec // G304: the path comes from the operator's own flags
-		if err != nil {
-			log.Errorf("Error processing file: %s, %s", file, err.Error())
-			continue
-		}
-
-		switch fileExt {
-		case "yaml":
-			if err := yaml.Unmarshal(bs, &override); err != nil {
-				log.Errorf("Error unmarshalling file: %s, %s", file, err.Error())
-				continue
-			}
-		case "yml":
-			if err := yaml.Unmarshal(bs, &override); err != nil {
-				log.Errorf("Error unmarshalling file: %s, %s", file, err.Error())
-				continue
-			}
-		case "json":
-			if err := json.Unmarshal(bs, &override); err != nil {
-				log.Errorf("Error unmarshalling file: %s, %s", file, err.Error())
-				continue
-			}
-		default:
-			log.Errorf("Unknown file: %s, this cannot be processed", file)
-		}
-		if err := mergo.Map(&resultValues, override, mergo.WithAppendSlice); err != nil {
-			log.Errorf("Error merging file: %s, %s", file, err.Error())
-			continue
-		}
-	}
-	return resultValues
-}
-
-func validateMetricsQueries(c *config.All) {
-	log.Info("Validating Metrics Queries")
-	if len(c.MetricDataQueries) > 0 {
-		log.Infof("Total metrics queries: %v", len(c.MetricDataQueries))
-	} else {
-		log.Fatal("Metrics Queries are empty, you need to define at least one metric in metrics file")
+	if strings.EqualFold(format, "json") {
+		return slog.New(slog.NewJSONHandler(w, opts))
 	}
 
-	// TODO: Allow more that 500 metrics queries and remove it
-	if len(c.MetricDataQueries) > appMaxMetricsQueries {
-		log.Fatalf("You have defined %v metrics queries, the limits is %v", len(c.MetricDataQueries), appMaxMetricsQueries)
-	}
-}
-
-func fileExists(filename string) bool {
-	info, err := os.Stat(filename)
-	if os.IsNotExist(err) {
-		return false
-	}
-	return !info.IsDir()
+	return slog.New(slog.NewTextHandler(w, opts))
 }
