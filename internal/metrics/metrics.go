@@ -78,12 +78,12 @@ func (m *metrics) GetMetricDataInput(st time.Time, et time.Time, p time.Duration
 // the default structure used to get cloudwatch metrics data
 func (m *metrics) getMetricDataQuery(p time.Duration) []*cloudwatch.MetricDataQuery {
 
-	// time.Duration is in nanoseconds, and the CW API need it in seconds
-	period := int64(p / time.Second)
-
 	var dataQry []*cloudwatch.MetricDataQuery
 
 	for _, m := range m.MetricDataQueriesConf.MetricDataQueries {
+
+		// time.Duration is in nanoseconds, and the CW API need it in seconds
+		period := int64(p / time.Second)
 
 		// If the metric has set the Period, override global MetricStatPeriod
 		if m.MetricStat.Period != 0 {

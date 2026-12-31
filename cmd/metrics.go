@@ -18,7 +18,6 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -129,25 +128,27 @@ func getCmd(cmd *cobra.Command, args []string) {
 	var outMetrics []byte
 
 	outFormat, _ := cmd.Flags().GetString("outFormat")
-	if outFormat == "yaml" {
+	switch outFormat {
+	case "yaml":
 		out, err := yaml.Marshal(mdo)
 		if err != nil {
 			log.Panicln(err)
 		}
 		outMetrics = out
-	} else if outFormat == "json" {
+	case "json":
 		out, err := json.MarshalIndent(mdo, "", " ")
 		if err != nil {
 			log.Panicln(err)
 		}
 		outMetrics = out
-	} else {
+	default:
 		log.Errorf("Invalid flag value outFormat: %s", outFormat)
 	}
 
 	outFile, _ := cmd.Flags().GetString("outFile")
 	if outFile != "" {
-		if err := ioutil.WriteFile(outFile, outMetrics, 0644); err != nil {
+		// Readable by others on purpose: the container writes it as nobody into a mounted directory.
+		if err := os.WriteFile(outFile, outMetrics, 0o644); err != nil { //nolint:gosec // G306
 			log.Panic(err)
 		}
 	} else {
@@ -233,5 +234,11 @@ func collectCmd(cmd *cobra.Command, args []string) {
 
 	log.Infof("Starting test server on %s", soc)
 	log.Warn("Don't use this server as your default server used for prometheus exporter, instead use 'server start' command.")
-	log.Fatal(http.ListenAndServe(soc, mux))
+
+	srv := &http.Server{
+		Addr:              soc,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	log.Fatal(srv.ListenAndServe())
 }
