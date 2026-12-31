@@ -83,7 +83,7 @@ metricdataresults:
 
 ✅ There are values: continue.
 ❌ `values: []`: the name, the dimensions or the region are not right. See
-[The metric has no values](troubleshooting.md#-the-metric-has-no-values).
+[The metric has no values](troubleshooting.md#%EF%B8%8F-the-metric-has-no-values).
 
 ## 4️⃣ Configure Prometheus
 
