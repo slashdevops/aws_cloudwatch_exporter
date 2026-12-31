@@ -17,6 +17,8 @@ The commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 
 For the 1.0.0, change the rule of the breaking changes in [.releaserc.yaml](../.releaserc.yaml) to `major`.
 
+When no commit asks for a version, the workflow ends without running the tests or the build.
+
 ## 📦 What is in a release
 
 * 💾 The binaries for linux, darwin and windows, on amd64 and arm64. Verify where a file comes from with

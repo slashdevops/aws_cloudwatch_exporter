@@ -4,9 +4,15 @@ on:
   push:
     branches:
       - main
+    paths: &code
+      - "**.go"
+      - go.mod
+      - go.sum
+      - .github/workflows/**
   pull_request:
     branches:
       - main
+    paths: *code
   schedule:
     - cron: "08 12 * * 4"
 

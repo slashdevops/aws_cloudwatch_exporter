@@ -1,10 +1,11 @@
 name: Release
 
 # Every push to main:
-#   1. semantic-release reads the commits since the last tag. When they ask for a
-#      release it creates the tag and a draft release, otherwise the run ends.
-#   2. The binaries and the container images are built from the tag.
-#   3. The draft gets the binaries and is published.
+#   1. semantic-release reads the commits since the last tag. When they do not ask
+#      for a release (docs, chore, ci...) the run ends here.
+#   2. After the tests, it creates the tag and a draft release.
+#   3. The binaries and the container images are built from the tag.
+#   4. The draft gets the binaries and is published.
 #
 # It is all in one workflow because a tag created with GITHUB_TOKEN does not
 # start another one. If a job fails, "Re-run failed jobs" continues the release.
@@ -25,8 +26,52 @@ defaults:
     shell: bash
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # semantic-release checks it, also in a dry run
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Install semantic-release
+        run: npm ci --ignore-scripts --prefix .github/semantic-release
+
+      - name: Look for commits that ask for a release
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          .github/semantic-release/node_modules/.bin/semantic-release --dry-run | tee plan.log
+
+          if grep -q 'The next release version is' plan.log; then
+            release=true
+          elif grep -q 'no new version is released' plan.log; then
+            release=false
+          elif [[ -n "$(git tag --points-at HEAD --list 'v*')" ]]; then
+            release=true # a new run of a release that failed
+          else
+            echo "::error::The output of semantic-release is not the expected one"
+            exit 1
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "**Release:** $release" >> "$GITHUB_STEP_SUMMARY"
+
   test:
     name: Test
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
