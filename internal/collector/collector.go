@@ -39,7 +39,7 @@ import (
 
 // Queries are the metrics to collect.
 type Queries interface {
-	GetMetricDataInput(start, end time.Time, period time.Duration) *cloudwatch.GetMetricDataInput
+	GetMetricDataInput(now time.Time, period, window time.Duration) *cloudwatch.GetMetricDataInput
 	Desc(id string) (*prometheus.Desc, bool)
 	Descs() []*prometheus.Desc
 }
@@ -236,8 +236,8 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 
 // scrape requests the metrics to CloudWatch and sends them to Prometheus.
 func (c *Collector) scrape(ctx context.Context, ch chan<- prometheus.Metric) {
-	start, end := metrics.TimeRange(c.now(), c.conf.Period, c.conf.TimeWindow)
-	input := c.queries.GetMetricDataInput(start, end, c.conf.Period)
+	now := c.now()
+	input := c.queries.GetMetricDataInput(now, c.conf.Period, c.conf.TimeWindow)
 
 	// number of metrics to be scraped, as defined in the metrics files
 	c.own.MetricsTotal.Set(float64(len(input.MetricDataQueries)))
@@ -258,17 +258,26 @@ func (c *Collector) scrape(ctx context.Context, ch chan<- prometheus.Metric) {
 		c.logger.Warn("AWS CloudWatch answered with messages", "messages", join(data.Messages))
 	}
 
+	periods := make(map[string]time.Duration, len(input.MetricDataQueries)) // by query id
+	for _, q := range input.MetricDataQueries {
+		periods[aws.ToString(q.Id)] = metrics.Period(q)
+	}
+
 	for _, result := range data.Results {
-		if metric, ok := c.convert(result); ok {
+		if metric, ok := c.convert(result, periods[aws.ToString(result.Id)], now); ok {
 			c.own.MetricsScrapesSuccess.Inc()
 			ch <- metric
 		}
 	}
 }
 
-// convert returns the newest value of a result as a Prometheus metric, or false
-// when there is none.
-func (c *Collector) convert(result types.MetricDataResult) (prometheus.Metric, bool) {
+// convert returns the value of the last finished period of a result as a
+// Prometheus metric, or false when there is none.
+//
+// The metric does not have the time of CloudWatch, so Prometheus uses the one of
+// the scrape. The start of a finished period is often older than the 5 minutes
+// Prometheus looks back, and the metric would not be in the graphs.
+func (c *Collector) convert(result types.MetricDataResult, period time.Duration, now time.Time) (prometheus.Metric, bool) {
 	id := aws.ToString(result.Id)
 	logger := c.logger.With("id", id, "label", aws.ToString(result.Label))
 
@@ -284,9 +293,10 @@ func (c *Collector) convert(result types.MetricDataResult) (prometheus.Metric, b
 		logger.Warn("AWS CloudWatch answered with messages for the metric, check your metrics files", "messages", join(result.Messages))
 	}
 
-	if len(result.Values) == 0 || len(result.Timestamps) == 0 {
+	value, ok := metrics.Newest(result, period, now)
+	if !ok {
 		c.own.MetricsScrapesEmpty.Inc()
-		logger.Warn("the metric has no values, check your metrics files")
+		logger.Warn("the metric has no values of a finished period, check your metrics files")
 
 		return nil, false
 	}
@@ -299,8 +309,7 @@ func (c *Collector) convert(result types.MetricDataResult) (prometheus.Metric, b
 		return nil, false
 	}
 
-	// The first value is the newest, because of ScanBy: TimestampDescending
-	metric, err := prometheus.NewConstMetric(desc, prometheus.GaugeValue, result.Values[0])
+	metric, err := prometheus.NewConstMetric(desc, prometheus.GaugeValue, value)
 	if err != nil {
 		c.own.MetricsScrapesErrors.Inc()
 		logger.Error("creating the Prometheus metric", "error", err)
@@ -308,7 +317,7 @@ func (c *Collector) convert(result types.MetricDataResult) (prometheus.Metric, b
 		return nil, false
 	}
 
-	return prometheus.NewMetricWithTimestamp(result.Timestamps[0], metric), true
+	return metric, true
 }
 
 func join(messages []types.MessageData) string {

@@ -71,10 +71,9 @@ defined into the metrics queries files.`,
 				return err
 			}
 
-			start, end := metrics.TimeRange(a.Now(), conf.MetricStatPeriod, conf.MetricTimeWindow)
-			logger.Debug("getting metrics", "start", start, "end", end, "period", conf.MetricStatPeriod)
+			input := queries.GetMetricDataInput(a.Now(), conf.MetricStatPeriod, conf.MetricTimeWindow)
+			logger.Debug("getting metrics", "start", *input.StartTime, "end", *input.EndTime, "period", conf.MetricStatPeriod)
 
-			input := queries.GetMetricDataInput(start, end, conf.MetricStatPeriod)
 			data, err := metrics.Fetch(cmd.Context(), api, input)
 			if err != nil {
 				return fmt.Errorf("getting metrics: %w", err)

@@ -94,12 +94,11 @@ scrape_configs:
   - job_name: aws_cloudwatch
     scrape_interval: 1m
     scrape_timeout: 30s
-    honor_timestamps: false
     static_configs:
       - targets: ["exporter:9690"]
 ```
 
-`honor_timestamps: false` is important, [Prometheus](prometheus.md#-why-honor_timestamps-false) explains why.
+`scrape_timeout` gives CloudWatch time to answer. The default of Prometheus, 10 seconds, can be too short.
 
 ## 5️⃣ Start everything
 

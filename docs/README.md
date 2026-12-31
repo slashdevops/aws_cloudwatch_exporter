@@ -4,7 +4,7 @@
 
 1. 💸 Read [Costs and limits](cost.md). AWS charges for every scrape.
 2. 🚀 Follow [Getting started](getting-started.md). It takes you to a graph in Prometheus.
-3. 📈 Configure your Prometheus as [Prometheus](prometheus.md) explains. The default settings lose data.
+3. 📈 Configure your Prometheus as [Prometheus](prometheus.md) explains. Its default timeout can be too short.
 
 ## 📖 Use it
 

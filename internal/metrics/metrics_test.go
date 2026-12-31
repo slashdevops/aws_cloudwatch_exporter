@@ -71,7 +71,7 @@ MetricDataQueries:
 `))
 	start, end := date(t, "2020-05-10T11:00:00Z"), date(t, "2020-05-10T11:10:00Z")
 
-	got := queries.GetMetricDataInput(start, end, 5*time.Minute)
+	got := queries.GetMetricDataInput(date(t, "2020-05-10T11:12:30Z"), 5*time.Minute, 10*time.Minute)
 
 	want := &cloudwatch.GetMetricDataInput{
 		StartTime: &start,
@@ -109,7 +109,7 @@ func TestGetMetricDataInputPeriodOverride(t *testing.T) {
 	}
 	conf[1].MetricStat.Period = 60
 
-	got := newQueries(t, conf).GetMetricDataInput(time.Time{}, time.Time{}, 5*time.Minute)
+	got := newQueries(t, conf).GetMetricDataInput(time.Now(), 5*time.Minute, 10*time.Minute)
 
 	// The override belongs to its own metric, not to the ones after it
 	for i, want := range []int32{300, 60, 300} {
@@ -204,20 +204,68 @@ func TestQueriesOfTheSameMetric(t *testing.T) {
 }
 
 func TestTimeRange(t *testing.T) {
-	tests := []struct{ name, now, wantStart, wantEnd string }{
-		{"exact", "2020-05-10T11:05:00Z", "2020-05-10T10:55:00Z", "2020-05-10T11:15:00Z"},
-		{"after", "2020-05-10T11:06:25Z", "2020-05-10T10:55:00Z", "2020-05-10T11:15:00Z"},
-		{"before", "2020-05-10T11:04:59Z", "2020-05-10T10:50:00Z", "2020-05-10T11:10:00Z"},
-		{"end of day", "2020-05-11T00:04:59Z", "2020-05-10T23:50:00Z", "2020-05-11T00:10:00Z"},
+	const m, h = time.Minute, time.Hour
+	tests := []struct {
+		name, now          string
+		window             time.Duration
+		periods            []time.Duration
+		wantStart, wantEnd string
+	}{
+		{"exact", "2020-05-10T11:05:00Z", 10 * m, []time.Duration{5 * m}, "2020-05-10T10:55:00Z", "2020-05-10T11:05:00Z"},
+		{"after", "2020-05-10T11:06:25Z", 10 * m, []time.Duration{5 * m}, "2020-05-10T10:55:00Z", "2020-05-10T11:05:00Z"},
+		{"before", "2020-05-10T11:04:59Z", 10 * m, []time.Duration{5 * m}, "2020-05-10T10:50:00Z", "2020-05-10T11:00:00Z"},
+		{"end of day", "2020-05-11T00:04:59Z", 10 * m, []time.Duration{5 * m}, "2020-05-10T23:50:00Z", "2020-05-11T00:00:00Z"},
+		{"period longer than the window", "2020-05-10T11:06:25Z", 10 * m, []time.Duration{h}, "2020-05-10T09:00:00Z", "2020-05-10T11:00:00Z"},
+		{"window not multiple of the period", "2020-05-10T11:06:25Z", 150 * m, []time.Duration{h}, "2020-05-10T08:00:00Z", "2020-05-10T11:00:00Z"},
+		{"several periods", "2020-05-10T11:06:25Z", 10 * m, []time.Duration{5 * m, m, h}, "2020-05-10T09:00:00Z", "2020-05-10T11:06:00Z"},
+		{"day", "2020-05-10T11:06:25Z", 10 * m, []time.Duration{24 * h}, "2020-05-08T00:00:00Z", "2020-05-10T00:00:00Z"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			start, end := TimeRange(date(t, tt.now), 5*time.Minute, 10*time.Minute)
+			var queries []types.MetricDataQuery
+			for _, p := range tt.periods {
+				queries = append(queries, types.MetricDataQuery{MetricStat: &types.MetricStat{Period: aws.Int32(int32(p / time.Second))}})
+			}
+
+			start, end := TimeRange(date(t, tt.now), tt.window, queries)
 			if want := date(t, tt.wantStart); !start.Equal(want) {
 				t.Errorf("start: got %v, want %v", start, want)
 			}
 			if want := date(t, tt.wantEnd); !end.Equal(want) {
 				t.Errorf("end: got %v, want %v", end, want)
+			}
+		})
+	}
+}
+
+func TestNewest(t *testing.T) {
+	now := date(t, "2020-05-10T11:05:00Z")
+	result := func(ages ...time.Duration) types.MetricDataResult {
+		var r types.MetricDataResult
+		for _, age := range ages {
+			r.Timestamps = append(r.Timestamps, now.Add(-age))
+			r.Values = append(r.Values, age.Minutes())
+		}
+		return r
+	}
+
+	tests := []struct {
+		name   string
+		result types.MetricDataResult
+		want   float64
+		wantOK bool
+	}{
+		{"in progress and finished", result(0, 5*time.Minute, 10*time.Minute), 5, true},
+		{"one second left", result(5*time.Minute-time.Second, 10*time.Minute), 10, true},
+		{"the last one has not arrived", result(10 * time.Minute), 10, true},
+		{"only in progress", result(time.Minute), 0, false},
+		{"empty", types.MetricDataResult{}, 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := Newest(tt.result, 5*time.Minute, now)
+			if got != tt.want || ok != tt.wantOK {
+				t.Errorf("got %v, %v, want %v, %v", got, ok, tt.want, tt.wantOK)
 			}
 		})
 	}

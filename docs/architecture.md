@@ -83,7 +83,7 @@ sequenceDiagram
     end
     M-->>C: results
     alt ✅ it worked
-        C-->>S: newest value of each metric, up 1
+        C-->>S: last finished value of each metric, up 1
     else ❌ error or timeout
         C-->>S: only the metrics of the exporter, up 0
     end
@@ -96,7 +96,7 @@ What happens with each result:
 flowchart LR
     R["📦 Result"] --> A{"Did CloudWatch<br/>fail?"}
     A -->|"yes"| X["❌ errors_total<br/>+ log"]
-    A -->|"no"| B{"Has values?"}
+    A -->|"no"| B{"Has a value of a<br/>finished period?"}
     B -->|"no"| Y["🕳️ empty_total<br/>+ log"]
     B -->|"yes"| Z["✅ success_total<br/>+ metric"]
 
@@ -116,24 +116,25 @@ CloudWatch needs a start and an end, and answers faster when they are aligned wi
 them from the time of the scrape, `metricStatPeriod` and `metricTimeWindow`:
 
 ```text
-start = (now, rounded down to the period) - metricTimeWindow
-end   = (now, rounded down to the period) + 2 × metricStatPeriod
+end   = now, rounded down to the period
+start = end - metricTimeWindow
 ```
 
 With the default values, at 11:06:25:
 
 ```text
- 10:55          11:00          11:05   now    11:10          11:15
-   ├──────────────┼──────────────┼──────●───────┼──────────────┤
- start                        current                         end
+ 10:55          11:00          11:05   now    11:10
+   ├──────────────┼──────────────┼──────●───────┤
+ start                          end
    ◀────── metricTimeWindow ────▶
+                  ◀── the value ─▶◀ in progress ▶
 ```
 
-Of all the values in the window, the exporter sends only the newest one. The window is wide because CloudWatch can take
-some minutes to have the values: with a short one, the metric would be empty.
+Of all the values, the exporter sends only the one of the last finished period. The others are there because CloudWatch
+can take some minutes to have the data: if the last one has not arrived, the exporter sends the previous one.
 
-⚠️ The end is in the future, so the newest value can be of a period in progress. This is why
-[`Sum` and `SampleCount`](prometheus.md#-sum-and-samplecount) need care.
+🔀 When the metrics have different periods, there is still only one request. It covers the window and at least two
+finished periods of **every** metric, and the exporter chooses the value of each one with its own period.
 
 ## 🧠 Design decisions
 
@@ -142,7 +143,8 @@ some minutes to have the values: with a short one, the metric would be empty.
 | 📦 **One request for everything** | It is the fastest way, and one timeout is enough | No more than 500 metrics |
 | 🚫 **No cache** | Simple, and the cost is easy to predict | Two Prometheus servers cost double |
 | 🔒 **One scrape at a time** | The counters are consistent, and there are no parallel requests to AWS | A second scrape waits, and its limit includes the wait |
-| 🕐 **The time of CloudWatch** | The value has its real time | Prometheus needs [`honor_timestamps: false`](prometheus.md#-why-honor_timestamps-false) |
+| 🏁 **Only finished periods** | The totals are right | The values are up to one period older |
+| 🕐 **No CloudWatch time in the values** | Prometheus ignores the values of more than 5 minutes ago | The graphs are some minutes behind AWS |
 | ⏱️ **90% of `writeTimeout`** | There is always time to answer `up 0` | CloudWatch has a little less time |
 | 🛑 **Mistakes stop the start** | You find them when you deploy, and not later in an empty graph | A wrong file stops all the metrics |
 | 🧰 **Standard library first** | Fewer dependencies to update | |
