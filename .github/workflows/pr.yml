@@ -58,7 +58,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS is in macos.yml: its machines are scarce and make every pull request wait
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Check out code
         uses: actions/checkout@v7
@@ -92,6 +93,10 @@ jobs:
 
       - name: Lint
         run: make lint
+
+      # To solve them: make go-fix go-betteralign
+      - name: Check modern code and struct alignment
+        run: make go-fix-check go-betteralign-check
 
       - name: Check vulnerabilities
         run: make vulncheck
