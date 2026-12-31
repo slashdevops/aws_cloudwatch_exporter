@@ -68,14 +68,14 @@ type Config struct {
 // Collector requests metrics to CloudWatch every time Prometheus scrapes it.
 // It implements prometheus.Collector.
 type Collector struct {
-	conf    Config
+	own     ownMetrics
 	queries Queries
 	api     metrics.GetMetricDataAPI
 	now     func() time.Time
 	logger  *slog.Logger
+	conf    Config
 
 	mutex sync.Mutex // one scrape at a time
-	own   ownMetrics
 }
 
 // ownMetrics are the metrics about the exporter itself.

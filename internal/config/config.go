@@ -18,9 +18,9 @@ package config
 import "time"
 
 type All struct {
-	ServerConf            `mapstructure:",squash"`
-	ApplicationConf       `mapstructure:",squash"`
 	MetricDataQueriesConf `mapstructure:",squash"`
+	ApplicationConf       `mapstructure:",squash"`
+	ServerConf            `mapstructure:",squash"`
 }
 
 // This is a convenient structure to allow config files nested (server.[keys])
@@ -35,14 +35,14 @@ type ServerConf struct {
 
 type Server struct {
 	Address           string        `mapstructure:"address" json:"address" yaml:"address"`
-	Port              uint16        `mapstructure:"port" json:"port" yaml:"port"`
+	LogFormat         string        `mapstructure:"logFormat" json:"logFormat" yaml:"logFormat"`
 	ReadTimeout       time.Duration `mapstructure:"readTimeout" json:"readTimeout" yaml:"readTimeout"`
 	WriteTimeout      time.Duration `mapstructure:"writeTimeout" json:"writeTimeout" yaml:"writeTimeout"`
 	IdleTimeout       time.Duration `mapstructure:"idleTimeout" json:"idleTimeout" yaml:"idleTimeout"`
 	ReadHeaderTimeout time.Duration `mapstructure:"readHeaderTimeout" json:"readHeaderTimeout" yaml:"readHeaderTimeout"`
 	ShutdownTimeout   time.Duration `mapstructure:"shutdownTimeout" json:"shutdownTimeout" yaml:"shutdownTimeout"`
+	Port              uint16        `mapstructure:"port" json:"port" yaml:"port"`
 	KeepAlivesEnabled bool          `mapstructure:"keepAlivesEnabled" json:"keepAlivesEnabled" yaml:"keepAlivesEnabled"`
-	LogFormat         string        `mapstructure:"logFormat" json:"logFormat" yaml:"logFormat"`
 	Debug             bool          `mapstructure:"debug" json:"debug" yaml:"debug"`
 }
 

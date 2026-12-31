@@ -106,7 +106,7 @@ endef # don't remove the white line before endef
 ######## Targets ##############################################################
 ##@ Default command
 .PHONY: all
-all: clean lint test build ## Clean, lint, test and build the application. Executed by default when make is called without arguments
+all: clean lint go-fix-check go-betteralign-check test build ## Clean, lint, check, test and build the application. Executed by default when make is called without arguments
 
 ###############################################################################
 ##@ Golang commands
@@ -119,6 +119,28 @@ go-fmt: ## Format go code
 go-vet: ## Vet go code
 	@printf "👉 Vet go code...\n"
 	$(call exec_cmd, go vet ./...)
+
+.PHONY: go-fix
+go-fix: ## Modernize the code to the Go version of go.mod (rewrites source)
+	@printf "👉 Modernizing go code...\n"
+	$(call exec_cmd, go fix ./...)
+
+.PHONY: go-fix-check
+go-fix-check: ## Report the code that make go-fix would change
+	@printf "👉 Checking for old go code...\n"
+	$(call exec_cmd, go fix -diff ./...)
+
+# betteralign ends with an error when it finds something, even if it has fixed
+# it. The second run tells whether something is left.
+.PHONY: go-betteralign
+go-betteralign: install-betteralign ## Order the struct fields to use less memory (rewrites source)
+	@printf "👉 Aligning struct fields...\n"
+	$(call exec_cmd, betteralign -apply ./... || betteralign ./...)
+
+.PHONY: go-betteralign-check
+go-betteralign-check: install-betteralign ## Report the structs that make go-betteralign would change
+	@printf "👉 Checking struct alignment...\n"
+	$(call exec_cmd, betteralign ./...)
 
 .PHONY: go-mod-tidy
 go-mod-tidy: ## Clean go.mod and go.sum
@@ -255,6 +277,10 @@ container-publish: ## Publish the multi-arch image as :$(GIT_VERSION) and :lates
 .PHONY: install-golangci-lint
 install-golangci-lint: ## Install golangci-lint (https://golangci-lint.run/)
 	$(call ensure_tool,golangci-lint,github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0)
+
+.PHONY: install-betteralign
+install-betteralign: ## Install betteralign (https://github.com/dkorunic/betteralign)
+	$(call ensure_tool,betteralign,github.com/dkorunic/betteralign/cmd/betteralign@v0.16.3)
 
 .PHONY: install-govulncheck
 install-govulncheck: ## Install govulncheck (https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck)

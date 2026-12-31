@@ -93,6 +93,10 @@ jobs:
       - name: Lint
         run: make lint
 
+      # To solve them: make go-fix go-betteralign
+      - name: Check modern code and struct alignment
+        run: make go-fix-check go-betteralign-check
+
       - name: Check vulnerabilities
         run: make vulncheck
 

@@ -29,9 +29,9 @@ import (
 
 // Server is an http server which stops gracefully.
 type Server struct {
-	conf   config.Server
 	http   *http.Server
 	logger *slog.Logger
+	conf   config.Server
 }
 
 func New(conf config.Server, handler http.Handler, logger *slog.Logger) *Server {

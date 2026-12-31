@@ -32,8 +32,8 @@ import (
 // Queries translates the queries of the metrics files to CloudWatch queries and
 // to Prometheus metrics.
 type Queries struct {
-	queries []config.MetricDataQuery
 	descs   map[string]*prometheus.Desc // by query id
+	queries []config.MetricDataQuery
 }
 
 // NewQueries returns an error when two queries are the same Prometheus metric.
